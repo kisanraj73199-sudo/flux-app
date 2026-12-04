@@ -1,0 +1,60 @@
+name: Flux APK Build
+
+on:
+  push:
+    branches: [ main, branch1 ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Rename APK
+        run: cp build/app/outputs/flutter-apk/app-release.apk flux.apk
+
+      - name: Upload Test APK (For branch1)
+        uses: actions/upload-artifact@v4
+        with:
+          name: flux-test-apk
+          path: flux.apk
+
+      - name: Generate version.json (Only on main)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          VERSION="1.0.${{ github.run_number }}"
+          echo "{\"version\": \"$VERSION\", \"url\": \"https://github.com/${{ github.repository }}/releases/download/latest/flux.apk\"}" > version.json
+
+      - name: Publish Release (Only on main)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Flux Latest Release
+          files: |
+            flux.apk
+            version.json
