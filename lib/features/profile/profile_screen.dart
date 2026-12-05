@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/theme/flux_theme.dart';
+import '../../shared/widgets/full_screen_image_viewer.dart';
 import '../../shared/widgets/glass_container.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -13,9 +15,12 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   final _supabase = Supabase.instance.client;
+  final _picker = ImagePicker();
   String _username = '...';
   String _bio = '';
+  String? _avatarUrl;
   bool _loading = true;
+  bool _uploading = false;
 
   @override
   void initState() {
@@ -27,7 +32,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final myId = _supabase.auth.currentUser!.id;
     final data = await _supabase
         .from('profiles')
-        .select('username, bio')
+        .select('username, bio, avatar_url')
         .eq('id', myId)
         .maybeSingle();
 
@@ -35,8 +40,130 @@ class _ProfileScreenState extends State<ProfileScreen> {
       setState(() {
         _username = (data?['username'] ?? 'user').toString();
         _bio = (data?['bio'] ?? '').toString();
+        _avatarUrl = data?['avatar_url']?.toString();
         _loading = false;
       });
+    }
+  }
+
+  void _showAvatarOptions() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hasPhoto = _avatarUrl != null && _avatarUrl!.isNotEmpty;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: isDark ? const Color(0xFF1A1A22) : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                'Profile Photo',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded),
+              title: Text(hasPhoto ? 'Change Photo' : 'Upload Photo'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndUploadAvatar();
+              },
+            ),
+            if (hasPhoto)
+              ListTile(
+                leading: const Icon(
+                  Icons.delete_outline_rounded,
+                  color: Colors.redAccent,
+                ),
+                title: const Text(
+                  'Remove Photo',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _removeAvatar();
+                },
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAndUploadAvatar() async {
+    final picked = await _picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 70,
+      maxWidth: 800,
+    );
+    if (picked == null) return;
+
+    setState(() => _uploading = true);
+    try {
+      final myId = _supabase.auth.currentUser!.id;
+      final bytes = await picked.readAsBytes();
+      final path = 'avatars/$myId.jpg';
+
+      await _supabase.storage
+          .from('flux-media')
+          .uploadBinary(
+            path,
+            bytes,
+            fileOptions: const FileOptions(
+              upsert: true,
+              contentType: 'image/jpeg',
+            ),
+          );
+
+      final publicUrl =
+          '${_supabase.storage.from('flux-media').getPublicUrl(path)}?t=${DateTime.now().millisecondsSinceEpoch}';
+
+      await _supabase
+          .from('profiles')
+          .update({'avatar_url': publicUrl})
+          .eq('id', myId);
+
+      if (mounted) {
+        setState(() => _avatarUrl = publicUrl);
+        _showMsg('Profile photo updated');
+      }
+    } catch (_) {
+      _showMsg('Upload failed. Please try again.');
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  Future<void> _removeAvatar() async {
+    setState(() => _uploading = true);
+    try {
+      final myId = _supabase.auth.currentUser!.id;
+      await _supabase
+          .from('profiles')
+          .update({'avatar_url': null})
+          .eq('id', myId);
+
+      try {
+        await _supabase.storage.from('flux-media').remove([
+          'avatars/$myId.jpg',
+        ]);
+      } catch (_) {}
+
+      if (mounted) {
+        setState(() => _avatarUrl = null);
+        _showMsg('Profile photo removed');
+      }
+    } catch (_) {
+      _showMsg('Could not remove photo.');
+    } finally {
+      if (mounted) setState(() => _uploading = false);
     }
   }
 
@@ -178,17 +305,78 @@ class _ProfileScreenState extends State<ProfileScreen> {
       padding: const EdgeInsets.fromLTRB(18, 108, 18, 112),
       children: [
         Center(
-          child: CircleAvatar(
-            radius: 44,
-            backgroundColor: FluxTheme.accent,
-            child: Text(
-              _username.isNotEmpty ? _username[0].toUpperCase() : '?',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 34,
-                fontWeight: FontWeight.bold,
+          child: Stack(
+            children: [
+              GestureDetector(
+                onTap: () {
+                  if (_avatarUrl != null && _avatarUrl!.isNotEmpty) {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => FullScreenImageViewer(
+                          imageUrl: _avatarUrl!,
+                          title: '@$_username',
+                        ),
+                      ),
+                    );
+                  } else {
+                    _showAvatarOptions();
+                  }
+                },
+                child: CircleAvatar(
+                  radius: 48,
+                  backgroundColor: FluxTheme.accent,
+                  backgroundImage:
+                      (_avatarUrl != null && _avatarUrl!.isNotEmpty)
+                      ? NetworkImage(_avatarUrl!)
+                      : null,
+                  child: (_avatarUrl == null || _avatarUrl!.isEmpty)
+                      ? Text(
+                          _username.isNotEmpty
+                              ? _username[0].toUpperCase()
+                              : '?',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 36,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        )
+                      : null,
+                ),
               ),
-            ),
+              Positioned(
+                right: 0,
+                bottom: 0,
+                child: GestureDetector(
+                  onTap: _uploading ? null : _showAvatarOptions,
+                  child: Container(
+                    padding: const EdgeInsets.all(7),
+                    decoration: BoxDecoration(
+                      color: FluxTheme.accent,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: isDark ? Colors.black : Colors.white,
+                        width: 2.5,
+                      ),
+                    ),
+                    child: _uploading
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(
+                            Icons.camera_alt_rounded,
+                            size: 16,
+                            color: Colors.white,
+                          ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 14),
