@@ -28,11 +28,20 @@ class _UserInfoScreenState extends State<UserInfoScreen>
   final _supabase = Supabase.instance.client;
   late final Stream _profileStream;
   late final Stream _messagesStream;
+  late final Stream _chatStream;
   late final AnimationController _dpCtrl;
   late final Animation<double> _dpAnim;
 
   final ValueNotifier<int> _tabNotifier = ValueNotifier<int>(0);
   final ValueNotifier<bool> _muteNotifier = ValueNotifier<bool>(false);
+
+  static const List _timerOptions = [
+    {'label': 'Off', 'seconds': 0},
+    {'label': '1 minute (Test)', 'seconds': 60},
+    {'label': '1 hour', 'seconds': 3600},
+    {'label': '24 hours', 'seconds': 86400},
+    {'label': '7 days', 'seconds': 604800},
+  ];
 
   @override
   void initState() {
@@ -47,6 +56,11 @@ class _UserInfoScreenState extends State<UserInfoScreen>
         .stream(primaryKey: ['id'])
         .eq('chat_id', widget.chatId)
         .order('created_at', ascending: false);
+
+    _chatStream = _supabase
+        .from('chats')
+        .stream(primaryKey: ['id'])
+        .eq('id', widget.chatId);
 
     _dpCtrl = AnimationController(
       vsync: this,
@@ -67,6 +81,80 @@ class _UserInfoScreenState extends State<UserInfoScreen>
     super.dispose();
   }
 
+  String _formatTimerLabel(int seconds) {
+    if (seconds <= 0) return 'Off';
+    if (seconds == 60) return '1 minute';
+    if (seconds == 3600) return '1 hour';
+    if (seconds == 86400) return '24 hours';
+    if (seconds == 604800) return '7 days';
+    return '$seconds sec';
+  }
+
+  void _showDisappearingSheet(int currentSeconds) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: isDark ? const Color(0xFF1A1A22) : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: Text(
+                'Disappearing Messages',
+                style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+              child: Text(
+                'Naye messages selected time ke baad dono taraf se auto-delete ho jayenge.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: isDark ? Colors.white60 : Colors.black54,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            ..._timerOptions.map((opt) {
+              final map = opt as Map;
+              final sec = map['seconds'] as int;
+              final label = map['label'].toString();
+              final selected = currentSeconds == sec;
+              return ListTile(
+                leading: Icon(
+                  selected
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_off_rounded,
+                  color: selected ? FluxTheme.accentGlow : null,
+                ),
+                title: Text(label),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await _supabase
+                      .from('chats')
+                      .update({'disappearing_seconds': sec})
+                      .eq('id', widget.chatId);
+                  _showSnack(
+                    sec == 0
+                        ? 'Disappearing messages turned Off'
+                        : 'Disappearing timer set to ${_formatTimerLabel(sec)}',
+                  );
+                },
+              );
+            }),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
   String _formatTime(dynamic rawTime) {
     if (rawTime == null) return '';
     final dt = DateTime.tryParse(rawTime.toString())?.toLocal();
@@ -78,6 +166,7 @@ class _UserInfoScreenState extends State<UserInfoScreen>
   }
 
   void _showSnack(String msg) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
     );
@@ -127,7 +216,6 @@ class _UserInfoScreenState extends State<UserInfoScreen>
 
           return Stack(
             children: [
-              // Scrollbar hidden on Web & Android
               ScrollConfiguration(
                 behavior: ScrollConfiguration.of(context)
                     .copyWith(scrollbars: false),
@@ -138,7 +226,6 @@ class _UserInfoScreenState extends State<UserInfoScreen>
                       parent: AlwaysScrollableScrollPhysics(),
                     ),
                     slivers: [
-                      // Smooth Telegram-style Morphing DP Header
                       SliverToBoxAdapter(
                         child: AnimatedBuilder(
                           animation: _dpAnim,
@@ -308,7 +395,6 @@ class _UserInfoScreenState extends State<UserInfoScreen>
                         ),
                       ),
 
-                      // Action Pills (Call, Mute, Search)
                       SliverToBoxAdapter(
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
@@ -346,7 +432,7 @@ class _UserInfoScreenState extends State<UserInfoScreen>
                         ),
                       ),
 
-                      // Info & Settings Card
+                      // Info & Settings Card (Live Disappearing Timer)
                       SliverToBoxAdapter(
                         child: Container(
                           margin: const EdgeInsets.symmetric(horizontal: 16),
@@ -406,24 +492,34 @@ class _UserInfoScreenState extends State<UserInfoScreen>
                                 color: (isDark ? Colors.white : Colors.black)
                                     .withValues(alpha: 0.08),
                               ),
-                              ListTile(
-                                leading: const CircleAvatar(
-                                  radius: 18,
-                                  backgroundColor: Colors.deepPurpleAccent,
-                                  child: Icon(
-                                    Icons.timer_outlined,
-                                    size: 18,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                                title: const Text('Disappearing Messages'),
-                                subtitle: const Text('Off (Coming in Phase 3)'),
-                                trailing: const Icon(
-                                  Icons.chevron_right_rounded,
-                                ),
-                                onTap: () => _showSnack(
-                                  'Disappearing timer activates in Phase 3',
-                                ),
+                              StreamBuilder(
+                                stream: _chatStream,
+                                builder: (context, chatSnap) {
+                                  final cRows = (chatSnap.data as List?) ?? [];
+                                  final chatRow = cRows.isNotEmpty
+                                      ? cRows.first as Map
+                                      : null;
+                                  final sec =
+                                      (chatRow?['disappearing_seconds'] ?? 0)
+                                          as int;
+                                  return ListTile(
+                                    leading: const CircleAvatar(
+                                      radius: 18,
+                                      backgroundColor: Colors.deepPurpleAccent,
+                                      child: Icon(
+                                        Icons.timer_outlined,
+                                        size: 18,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    title: const Text('Disappearing Messages'),
+                                    subtitle: Text(_formatTimerLabel(sec)),
+                                    trailing: const Icon(
+                                      Icons.chevron_right_rounded,
+                                    ),
+                                    onTap: () => _showDisappearingSheet(sec),
+                                  );
+                                },
                               ),
                               Divider(
                                 height: 1,
@@ -453,7 +549,6 @@ class _UserInfoScreenState extends State<UserInfoScreen>
                         ),
                       ),
 
-                      // Media / Files / Links Segmented Bar (Isolated - Zero Flash)
                       SliverToBoxAdapter(
                         child: ValueListenableBuilder<int>(
                           valueListenable: _tabNotifier,
@@ -475,7 +570,6 @@ class _UserInfoScreenState extends State<UserInfoScreen>
                         ),
                       ),
 
-                      // Shared Media / Files / Links Content (Isolated - Zero Flash)
                       StreamBuilder(
                         stream: _messagesStream,
                         builder: (context, msgSnap) {
@@ -615,7 +709,6 @@ class _UserInfoScreenState extends State<UserInfoScreen>
                 ),
               ),
 
-              // Floating Top Bar (Zero Layout Jump)
               Positioned(
                 top: 0,
                 left: 0,

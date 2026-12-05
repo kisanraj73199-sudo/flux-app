@@ -35,6 +35,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final _supabase = Supabase.instance.client;
   late final Stream _messagesStream;
   late final Stream _otherProfileStream;
+  late final Stream _chatStream;
   late final RealtimeChannel _typingChannel;
 
   bool _otherIsOnline = false;
@@ -42,8 +43,11 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _showEmojiBar = false;
   bool _hasText = false;
   bool _uploadingImage = false;
+  int _disappearingSeconds = 0;
+
   Timer? _typingTimer;
   Timer? _remoteTypingTimer;
+  Timer? _expiryCheckTimer;
 
   String? _replyToText;
   String? _editingMessageId;
@@ -78,8 +82,39 @@ class _ChatScreenState extends State<ChatScreen> {
         .stream(primaryKey: ['id'])
         .eq('id', widget.otherUserId);
 
+    _chatStream = _supabase
+        .from('chats')
+        .stream(primaryKey: ['id'])
+        .eq('id', widget.chatId);
+
     _setupTypingChannel();
     _markMessagesAsRead();
+    _cleanupExpiredMessages();
+
+    // Har 5 second mein expired messages dono taraf se auto-delete karega
+    _expiryCheckTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _cleanupExpiredMessages(),
+    );
+  }
+
+  Future<void> _cleanupExpiredMessages() async {
+    try {
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      await _supabase
+          .from('messages')
+          .delete()
+          .eq('chat_id', widget.chatId)
+          .lt('expires_at', nowIso);
+    } catch (_) {}
+  }
+
+  String _formatTimerShort(int sec) {
+    if (sec == 60) return '1m';
+    if (sec == 3600) return '1h';
+    if (sec == 86400) return '24h';
+    if (sec == 604800) return '7d';
+    return '${sec}s';
   }
 
   void _setupTypingChannel() {
@@ -158,12 +193,20 @@ class _ChatScreenState extends State<ChatScreen> {
     final replyText = _replyToText;
     setState(() => _replyToText = null);
 
+    final String? expiresAt = _disappearingSeconds > 0
+        ? DateTime.now()
+              .toUtc()
+              .add(Duration(seconds: _disappearingSeconds))
+              .toIso8601String()
+        : null;
+
     await _supabase.from('messages').insert({
       'chat_id': widget.chatId,
       'sender_id': myId,
       'content': text,
       'is_delivered': _otherIsOnline,
       if (replyText != null) 'reply_to_text': replyText,
+      if (expiresAt != null) 'expires_at': expiresAt,
     });
 
     await _supabase
@@ -266,6 +309,13 @@ class _ChatScreenState extends State<ChatScreen> {
       final replyText = _replyToText;
       if (mounted) setState(() => _replyToText = null);
 
+      final String? expiresAt = _disappearingSeconds > 0
+          ? DateTime.now()
+                .toUtc()
+                .add(Duration(seconds: _disappearingSeconds))
+                .toIso8601String()
+          : null;
+
       await _supabase.from('messages').insert({
         'chat_id': widget.chatId,
         'sender_id': myId,
@@ -273,6 +323,7 @@ class _ChatScreenState extends State<ChatScreen> {
         'image_url': imageUrl,
         'is_delivered': _otherIsOnline,
         if (replyText != null) 'reply_to_text': replyText,
+        if (expiresAt != null) 'expires_at': expiresAt,
       });
 
       await _supabase
@@ -765,6 +816,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void dispose() {
     _typingTimer?.cancel();
     _remoteTypingTimer?.cancel();
+    _expiryCheckTimer?.cancel();
     _supabase.removeChannel(_typingChannel);
     _msgCtrl.dispose();
     _focusNode.dispose();
@@ -885,6 +937,51 @@ class _ChatScreenState extends State<ChatScreen> {
             );
           },
         ),
+        actions: [
+          StreamBuilder(
+            stream: _chatStream,
+            builder: (context, chatSnap) {
+              final cRows = (chatSnap.data as List?) ?? [];
+              final chatRow = cRows.isNotEmpty ? cRows.first as Map : null;
+              final sec = (chatRow?['disappearing_seconds'] ?? 0) as int;
+              _disappearingSeconds = sec;
+
+              if (sec <= 0) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: FluxTheme.accent.withValues(alpha: 0.22),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.timer_outlined,
+                        size: 14,
+                        color: FluxTheme.accentGlow,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        _formatTimerShort(sec),
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: FluxTheme.accentGlow,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -895,7 +992,17 @@ class _ChatScreenState extends State<ChatScreen> {
                 if (!snapshot.hasData) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                final messages = snapshot.data as List;
+                final rawMessages = snapshot.data as List;
+                final nowUtc = DateTime.now().toUtc();
+
+                // Filter out already-expired messages immediately
+                final messages = rawMessages.where((m) {
+                  final map = m as Map;
+                  final exp = map['expires_at']?.toString();
+                  if (exp == null || exp.isEmpty) return true;
+                  final expDt = DateTime.tryParse(exp);
+                  return expDt == null || expDt.isAfter(nowUtc);
+                }).toList();
 
                 final hasUnreadIncoming = messages.any((m) {
                   final map = m as Map;
@@ -990,6 +1097,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           final isEdited = msg['is_edited'] == true;
                           final isForwarded = msg['is_forwarded'] == true;
                           final isPinned = msg['is_pinned'] == true;
+                          final hasTimer = msg['expires_at'] != null;
                           final replyText = msg['reply_to_text']?.toString();
                           final imageUrl = msg['image_url']?.toString();
                           final hasImage =
@@ -1249,6 +1357,20 @@ class _ChatScreenState extends State<ChatScreen> {
                                               child: Row(
                                                 mainAxisSize: MainAxisSize.min,
                                                 children: [
+                                                  if (hasTimer && !isDeleted)
+                                                    Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            right: 4,
+                                                          ),
+                                                      child: Icon(
+                                                        Icons.timer_outlined,
+                                                        size: 11,
+                                                        color: isMe
+                                                            ? Colors.white70
+                                                            : Colors.grey,
+                                                      ),
+                                                    ),
                                                   if (isPinned && !isDeleted)
                                                     Padding(
                                                       padding:

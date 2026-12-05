@@ -139,6 +139,47 @@ class _FluxHomeShellState extends State<FluxHomeShell>
     } catch (_) {}
   }
 
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
+    );
+  }
+
+  Future<void> _togglePinChat(String chatId, List currentPinned) async {
+    final myId = _supabase.auth.currentUser?.id;
+    if (myId == null) return;
+    final updated = List<String>.from(currentPinned.map((e) => e.toString()));
+    final wasPinned = updated.contains(myId);
+    if (wasPinned) {
+      updated.remove(myId);
+    } else {
+      updated.add(myId);
+    }
+    await _supabase
+        .from('chats')
+        .update({'pinned_by': updated})
+        .eq('id', chatId);
+    _showSnack(wasPinned ? 'Chat unpinned' : 'Chat pinned to top');
+  }
+
+  Future<void> _toggleMuteChat(String chatId, List currentMuted) async {
+    final myId = _supabase.auth.currentUser?.id;
+    if (myId == null) return;
+    final updated = List<String>.from(currentMuted.map((e) => e.toString()));
+    final wasMuted = updated.contains(myId);
+    if (wasMuted) {
+      updated.remove(myId);
+    } else {
+      updated.add(myId);
+    }
+    await _supabase
+        .from('chats')
+        .update({'muted_by': updated})
+        .eq('id', chatId);
+    _showSnack(wasMuted ? 'Notifications unmuted' : 'Chat muted');
+  }
+
   Future<void> _markChatRead(String chatId) async {
     final myId = _supabase.auth.currentUser?.id;
     if (myId == null) return;
@@ -169,7 +210,66 @@ class _FluxHomeShellState extends State<FluxHomeShell>
     }
   }
 
-  // WhatsApp-style DP Quick-Zoom Popup on Recent Chats
+  Future<void> _confirmClearChat(String chatId, String username) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear Chat?'),
+        content: Text('@$username ke saath saare messages delete ho jayenge.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.orangeAccent,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    await _supabase.from('messages').delete().eq('chat_id', chatId);
+    await _supabase.from('chats').update({'last_message': ''}).eq('id', chatId);
+    _showSnack('Chat cleared');
+  }
+
+  Future<void> _confirmDeleteChat(String chatId, String username) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Chat?'),
+        content: Text(
+          '@$username ki poori chat aur saare messages permanently delete ho jayenge.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    await _supabase.from('messages').delete().eq('chat_id', chatId);
+    await _supabase.from('chats').delete().eq('id', chatId);
+    _showSnack('Chat deleted');
+  }
+
   void _showDpQuickPopup({
     required String chatId,
     required String otherId,
@@ -300,12 +400,7 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                           ),
                           onPressed: () {
                             Navigator.pop(ctx);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Voice calls coming soon'),
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
+                            _showSnack('Voice calls coming soon');
                           },
                         ),
                         IconButton(
@@ -350,7 +445,15 @@ class _FluxHomeShellState extends State<FluxHomeShell>
     );
   }
 
-  void _showChatActions(String chatId, String username, int unreadCount) {
+  void _showChatActions({
+    required String chatId,
+    required String username,
+    required int unreadCount,
+    required bool isPinned,
+    required bool isMuted,
+    required List pinnedBy,
+    required List mutedBy,
+  }) {
     final isDark = widget.isDark;
     showModalBottomSheet(
       context: context,
@@ -367,10 +470,34 @@ class _FluxHomeShellState extends State<FluxHomeShell>
               child: Text(
                 '@$username',
                 style: const TextStyle(
-                  fontSize: 15,
+                  fontSize: 15.5,
                   fontWeight: FontWeight.w600,
                 ),
               ),
+            ),
+            ListTile(
+              leading: Icon(
+                isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+              ),
+              title: Text(isPinned ? 'Unpin Chat' : 'Pin Chat'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _togglePinChat(chatId, pinnedBy);
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                isMuted
+                    ? Icons.notifications_active_outlined
+                    : Icons.notifications_off_outlined,
+              ),
+              title: Text(
+                isMuted ? 'Unmute Notifications' : 'Mute Notifications',
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _toggleMuteChat(chatId, mutedBy);
+              },
             ),
             ListTile(
               leading: Icon(
@@ -386,6 +513,40 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                 } else {
                   _markChatUnread(chatId);
                 }
+              },
+            ),
+            Divider(
+              height: 1,
+              color: (isDark ? Colors.white : Colors.black).withValues(
+                alpha: 0.08,
+              ),
+            ),
+            ListTile(
+              leading: const Icon(
+                Icons.cleaning_services_outlined,
+                color: Colors.orangeAccent,
+              ),
+              title: const Text(
+                'Clear Chat',
+                style: TextStyle(color: Colors.orangeAccent),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _confirmClearChat(chatId, username);
+              },
+            ),
+            ListTile(
+              leading: const Icon(
+                Icons.delete_outline_rounded,
+                color: Colors.redAccent,
+              ),
+              title: const Text(
+                'Delete Chat',
+                style: TextStyle(color: Colors.redAccent),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _confirmDeleteChat(chatId, username);
               },
             ),
             const SizedBox(height: 8),
@@ -439,8 +600,26 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                     if (!snapshot.hasData) {
                       return const Center(child: CircularProgressIndicator());
                     }
-                    final chats = snapshot.data as List;
-                    if (chats.isEmpty) {
+                    final rawChats = List.from(snapshot.data as List);
+
+                    // Pinned chats hamesha top par rahengi
+                    rawChats.sort((a, b) {
+                      final mapA = a as Map;
+                      final mapB = b as Map;
+                      final pinA = ((mapA['pinned_by'] as List?) ?? [])
+                          .map((e) => e.toString())
+                          .contains(myId);
+                      final pinB = ((mapB['pinned_by'] as List?) ?? [])
+                          .map((e) => e.toString())
+                          .contains(myId);
+                      if (pinA && !pinB) return -1;
+                      if (!pinA && pinB) return 1;
+                      final tA = (mapA['last_message_at'] ?? '').toString();
+                      final tB = (mapB['last_message_at'] ?? '').toString();
+                      return tB.compareTo(tA);
+                    });
+
+                    if (rawChats.isEmpty) {
                       return Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -474,7 +653,7 @@ class _FluxHomeShellState extends State<FluxHomeShell>
 
                     return ListView.separated(
                       padding: const EdgeInsets.fromLTRB(0, 96, 0, 112),
-                      itemCount: chats.length,
+                      itemCount: rawChats.length,
                       separatorBuilder: (_, _) => Divider(
                         height: 1,
                         indent: 78,
@@ -483,11 +662,19 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                             .withValues(alpha: isDark ? 0.08 : 0.06),
                       ),
                       itemBuilder: (context, i) {
-                        final chat = chats[i] as Map;
+                        final chat = rawChats[i] as Map;
                         final chatId = chat['id'].toString();
                         final otherId = chat['user1_id'] == myId
                             ? chat['user2_id'].toString()
                             : chat['user1_id'].toString();
+                        final pinnedBy = (chat['pinned_by'] as List?) ?? [];
+                        final mutedBy = (chat['muted_by'] as List?) ?? [];
+                        final isPinned = pinnedBy
+                            .map((e) => e.toString())
+                            .contains(myId);
+                        final isMuted = mutedBy
+                            .map((e) => e.toString())
+                            .contains(myId);
 
                         return StreamBuilder(
                           stream: _supabase
@@ -525,15 +712,23 @@ class _FluxHomeShellState extends State<FluxHomeShell>
 
                                 return GestureDetector(
                                   onSecondaryTap: () => _showChatActions(
-                                    chatId,
-                                    username,
-                                    unreadCount,
+                                    chatId: chatId,
+                                    username: username,
+                                    unreadCount: unreadCount,
+                                    isPinned: isPinned,
+                                    isMuted: isMuted,
+                                    pinnedBy: pinnedBy,
+                                    mutedBy: mutedBy,
                                   ),
                                   child: InkWell(
                                     onLongPress: () => _showChatActions(
-                                      chatId,
-                                      username,
-                                      unreadCount,
+                                      chatId: chatId,
+                                      username: username,
+                                      unreadCount: unreadCount,
+                                      isPinned: isPinned,
+                                      isMuted: isMuted,
+                                      pinnedBy: pinnedBy,
+                                      mutedBy: mutedBy,
                                     ),
                                     onTap: () => Navigator.push(
                                       context,
@@ -625,13 +820,36 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                                                       MainAxisAlignment
                                                           .spaceBetween,
                                                   children: [
-                                                    Text(
-                                                      username,
-                                                      style: const TextStyle(
-                                                        fontWeight:
-                                                            FontWeight.w600,
-                                                        fontSize: 15.5,
-                                                      ),
+                                                    Row(
+                                                      children: [
+                                                        Text(
+                                                          username,
+                                                          style:
+                                                              const TextStyle(
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                                fontSize: 15.5,
+                                                              ),
+                                                        ),
+                                                        if (isMuted)
+                                                          Padding(
+                                                            padding:
+                                                                const EdgeInsets.only(
+                                                                  left: 6,
+                                                                ),
+                                                            child: Icon(
+                                                              Icons
+                                                                  .notifications_off_rounded,
+                                                              size: 14,
+                                                              color: isDark
+                                                                  ? Colors
+                                                                        .white38
+                                                                  : Colors
+                                                                        .black38,
+                                                            ),
+                                                          ),
+                                                      ],
                                                     ),
                                                     if (lastMsg.isNotEmpty)
                                                       Text(
@@ -682,6 +900,21 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                                                         ),
                                                       ),
                                                     ),
+                                                    if (isPinned)
+                                                      Padding(
+                                                        padding:
+                                                            const EdgeInsets.only(
+                                                              left: 6,
+                                                            ),
+                                                        child: Icon(
+                                                          Icons
+                                                              .push_pin_rounded,
+                                                          size: 14,
+                                                          color: isDark
+                                                              ? Colors.white54
+                                                              : Colors.black45,
+                                                        ),
+                                                      ),
                                                     if (unreadCount > 0)
                                                       Container(
                                                         margin:
