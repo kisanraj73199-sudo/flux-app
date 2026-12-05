@@ -13,6 +13,7 @@ import '../calls/call_screen.dart';
 import 'user_info_screen.dart';
 import 'widgets/flux_attachment_sheet.dart';
 import 'widgets/flux_emoji_picker.dart';
+import '../../core/services/flux_cache.dart';
 
 class ChatScreen extends StatefulWidget {
   final String chatId;
@@ -1535,12 +1536,14 @@ class _ChatScreenState extends State<ChatScreen> {
             children: [
               Expanded(
                 child: StreamBuilder(
+                  initialData: FluxCache.messagesByChat[widget.chatId],
                   stream: _messagesStream,
                   builder: (context, snapshot) {
                     if (!snapshot.hasData) {
                       return const Center(child: CircularProgressIndicator());
                     }
                     final rawMessages = snapshot.data as List;
+                    FluxCache.messagesByChat[widget.chatId] = rawMessages;
                     final nowUtc = DateTime.now().toUtc();
 
                     var messages = rawMessages.where((m) {

@@ -18,6 +18,8 @@ import 'features/profile/profile_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'shared/widgets/full_screen_image_viewer.dart';
 import 'shared/widgets/glass_container.dart';
+import 'core/services/flux_cache.dart';
+import 'core/services/update_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -116,6 +118,9 @@ class _FluxHomeShellState extends State<FluxHomeShell>
     _setOnlineStatus(true);
     _chatScrollCtrl.addListener(_onChatScroll);
     _listenIncomingCalls();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      UpdateService.checkForUpdate(context);
+    });
   }
 
   void _listenIncomingCalls() {
@@ -938,6 +943,7 @@ class _FluxHomeShellState extends State<FluxHomeShell>
           ),
           _currentIndex == 0
               ? StreamBuilder(
+                  initialData: FluxCache.chats,
                   stream: _supabase
                       .from('chats')
                       .stream(primaryKey: ['id'])
@@ -947,6 +953,7 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                       return const Center(child: CircularProgressIndicator());
                     }
                     final rawChats = List.from(snapshot.data as List);
+                    FluxCache.chats = rawChats;
 
                     // Pinned top par, uske baad latest message time ke hisaab se top par
                     rawChats.sort((a, b) {
