@@ -118,11 +118,17 @@ class _ChatScreenState extends State<ChatScreen> {
           (data) {
             FluxCache.messagesByChat[widget.chatId] = data;
             if (!mounted) return;
+            final myId = _supabase.auth.currentUser?.id;
+            if (_messages.isNotEmpty &&
+                data.isNotEmpty &&
+                data.first['id'] != (_messages.first as Map)['id'] &&
+                data.first['sender_id'] != myId) {
+              AppPrefs.triggerMessageFeedback();
+            }
             setState(() {
               _messages = List.from(data);
               _loadingMessages = false;
             });
-            final myId = _supabase.auth.currentUser?.id;
             final hasUnread = data.any(
               (m) => m['sender_id'] != myId && m['is_read'] == false,
             );
@@ -303,7 +309,6 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_showEmojiBar) setState(() => _showEmojiBar = false);
     AppPrefs.triggerMessageFeedback();
     _onTextChanged('');
-    _scrollToBottom();
 
     if (_editingMessageId != null) {
       final editId = _editingMessageId!;
@@ -316,7 +321,8 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     final replyText = _replyToText;
-    setState(() => _replyToText = null);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final tempId = 'temp_${DateTime.now().microsecondsSinceEpoch}';
 
     final String? expiresAt = _disappearingSeconds > 0
         ? DateTime.now()
@@ -325,24 +331,71 @@ class _ChatScreenState extends State<ChatScreen> {
               .toIso8601String()
         : null;
 
-    await _supabase.from('messages').insert({
+    final optimisticMsg = <String, dynamic>{
+      'id': tempId,
       'chat_id': widget.chatId,
       'sender_id': myId,
       'content': text,
+      'created_at': nowIso,
       'is_delivered': _otherIsOnline,
+      'is_read': false,
+      'is_deleted': false,
+      'is_edited': false,
+      'is_forwarded': false,
+      'is_pinned': false,
       if (replyText != null) 'reply_to_text': replyText,
       if (expiresAt != null) 'expires_at': expiresAt,
+    };
+
+    setState(() {
+      _replyToText = null;
+      _messages.insert(0, optimisticMsg);
     });
-
-    await _supabase
-        .from('chats')
-        .update({
-          'last_message': text,
-          'last_message_at': DateTime.now().toUtc().toIso8601String(),
-        })
-        .eq('id', widget.chatId);
-
+    FluxCache.messagesByChat[widget.chatId] = List.from(_messages);
     _scrollToBottom();
+
+    try {
+      final inserted = await _supabase
+          .from('messages')
+          .insert({
+            'chat_id': widget.chatId,
+            'sender_id': myId,
+            'content': text,
+            'is_delivered': _otherIsOnline,
+            if (replyText != null) 'reply_to_text': replyText,
+            if (expiresAt != null) 'expires_at': expiresAt,
+          })
+          .select()
+          .single();
+
+      if (mounted) {
+        setState(() {
+          final idx = _messages.indexWhere((m) => (m as Map)['id'] == tempId);
+          if (idx != -1) {
+            _messages[idx] = inserted;
+          } else if (!_messages.any(
+            (m) => (m as Map)['id'] == inserted['id'],
+          )) {
+            _messages.insert(0, inserted);
+          }
+        });
+        FluxCache.messagesByChat[widget.chatId] = List.from(_messages);
+      }
+
+      await _supabase
+          .from('chats')
+          .update({
+            'last_message': text,
+            'last_message_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', widget.chatId);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _messages.removeWhere((m) => (m as Map)['id'] == tempId);
+        });
+      }
+    }
   }
 
   void _showDisappearingSheet() {
@@ -1713,7 +1766,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       physics: const BouncingScrollPhysics(),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
-                        vertical: 12,
+                        vertical: 10,
                       ),
                       itemCount: messages.length,
                       itemBuilder: (context, index) {
@@ -1834,22 +1887,22 @@ class _ChatScreenState extends State<ChatScreen> {
                                                           0xFFE9EBF0,
                                                         )),
                                             margin: EdgeInsets.only(
-                                              top: showTail ? 6 : 2,
+                                              top: showTail ? 5 : 2,
                                               bottom: reaction != null ? 16 : 2,
                                               left: isMe
                                                   ? 0
-                                                  : (showTail ? 0 : 7),
+                                                  : (showTail ? 0 : 6),
                                               right: isMe
-                                                  ? (showTail ? 0 : 7)
+                                                  ? (showTail ? 0 : 6)
                                                   : 0,
                                             ),
                                             padding: hasImage
-                                                ? const EdgeInsets.all(6)
+                                                ? const EdgeInsets.all(5)
                                                 : const EdgeInsets.fromLTRB(
-                                                    12,
-                                                    8,
-                                                    11,
-                                                    6,
+                                                    10,
+                                                    5,
+                                                    10,
+                                                    5,
                                                   ),
                                             constraints: BoxConstraints(
                                               maxWidth:
@@ -1867,7 +1920,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                   Padding(
                                                     padding:
                                                         const EdgeInsets.only(
-                                                          bottom: 4,
+                                                          bottom: 3,
                                                           right: 4,
                                                         ),
                                                     child: Row(
@@ -1903,7 +1956,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                   Container(
                                                     margin:
                                                         const EdgeInsets.only(
-                                                          bottom: 6,
+                                                          bottom: 5,
                                                         ),
                                                     padding:
                                                         const EdgeInsets.symmetric(
@@ -1956,7 +2009,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                     child: ClipRRect(
                                                       borderRadius:
                                                           BorderRadius.circular(
-                                                            11,
+                                                            10,
                                                           ),
                                                       child: Image.network(
                                                         imageUrl,
@@ -1972,9 +2025,9 @@ class _ChatScreenState extends State<ChatScreen> {
                                                   Padding(
                                                     padding: hasImage
                                                         ? const EdgeInsets.fromLTRB(
-                                                            6,
-                                                            6,
-                                                            6,
+                                                            5,
+                                                            5,
+                                                            5,
                                                             0,
                                                           )
                                                         : EdgeInsets.zero,
@@ -2001,7 +2054,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                       ),
                                                     ),
                                                   ),
-                                                const SizedBox(height: 3),
+                                                const SizedBox(height: 2),
                                                 Padding(
                                                   padding: hasImage
                                                       ? const EdgeInsets.only(
@@ -2068,7 +2121,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                       Text(
                                                         timeText,
                                                         style: TextStyle(
-                                                          fontSize: 10.5,
+                                                          fontSize: 10,
                                                           color: isMe
                                                               ? Colors.white70
                                                               : (isDark

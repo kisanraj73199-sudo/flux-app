@@ -42,6 +42,17 @@ class AppPrefs {
     }
   }
 
+  static Future<void> triggerDockVibration() async {
+    if (!vibrate.value) return;
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        await _feedbackChannel.invokeMethod('vibrate', {'duration': 25});
+        return;
+      } catch (_) {}
+    }
+    HapticFeedback.selectionClick();
+  }
+
   static Future<void> triggerMessageFeedback() async {
     if (!kIsWeb && Platform.isAndroid) {
       try {

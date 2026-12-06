@@ -16,7 +16,7 @@ class WhatsAppBubble extends StatelessWidget {
     required this.color,
     required this.isMe,
     this.showTail = true,
-    this.padding = const EdgeInsets.fromLTRB(12, 8, 12, 7),
+    this.padding = const EdgeInsets.fromLTRB(10, 6, 10, 5),
     this.margin = EdgeInsets.zero,
     this.constraints,
   });
@@ -34,8 +34,8 @@ class WhatsAppBubble extends StatelessWidget {
         ),
         child: Padding(
           padding: EdgeInsets.only(
-            left: isMe ? 0 : (showTail ? 7 : 0),
-            right: isMe ? (showTail ? 7 : 0) : 0,
+            left: isMe ? 0 : (showTail ? 6 : 0),
+            right: isMe ? (showTail ? 6 : 0) : 0,
           ),
           child: Padding(padding: padding, child: child),
         ),
@@ -61,9 +61,9 @@ class _WhatsAppBubblePainter extends CustomPainter {
       ..color = color
       ..style = PaintingStyle.fill;
 
-    const double r = 14.0;
-    const double tailW = 7.0;
-    const double tailH = 11.0;
+    const double r = 11.0;
+    const double tailW = 6.0;
+    const double tailH = 9.0;
 
     final path = Path();
 
@@ -72,8 +72,8 @@ class _WhatsAppBubblePainter extends CustomPainter {
 
       path.moveTo(r, 0);
       if (showTail) {
-        path.lineTo(size.width - 1.5, 0);
-        path.quadraticBezierTo(size.width + 1, 0, size.width - 1.5, 3);
+        path.lineTo(size.width - 1.0, 0);
+        path.quadraticBezierTo(size.width + 0.8, 0, size.width - 1.2, 2.5);
         path.lineTo(rightEdge, tailH);
       } else {
         path.lineTo(rightEdge - r, 0);
@@ -94,7 +94,7 @@ class _WhatsAppBubblePainter extends CustomPainter {
       final double leftEdge = showTail ? tailW : 0;
 
       if (showTail) {
-        path.moveTo(1.5, 0);
+        path.moveTo(1.0, 0);
         path.lineTo(size.width - r, 0);
       } else {
         path.moveTo(leftEdge + r, 0);
@@ -112,8 +112,8 @@ class _WhatsAppBubblePainter extends CustomPainter {
       path.quadraticBezierTo(leftEdge, size.height, leftEdge, size.height - r);
       if (showTail) {
         path.lineTo(leftEdge, tailH);
-        path.lineTo(1.5, 3);
-        path.quadraticBezierTo(-1, 0, 1.5, 0);
+        path.lineTo(1.2, 2.5);
+        path.quadraticBezierTo(-0.8, 0, 1.0, 0);
       } else {
         path.lineTo(leftEdge, r);
         path.quadraticBezierTo(leftEdge, 0, leftEdge + r, 0);

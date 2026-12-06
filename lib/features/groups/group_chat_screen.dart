@@ -36,8 +36,8 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   final _focusNode = FocusNode();
   final _picker = ImagePicker();
   final _supabase = Supabase.instance.client;
-  final Map<String, String> _userCache = {};
-  final Set<String> _hiddenMsgIds = {};
+  final Map _userCache = {};
+  final Set _hiddenMsgIds = {};
 
   StreamSubscription? _groupSub;
   StreamSubscription? _membersSub;
@@ -52,16 +52,16 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   String? _replyToText;
 
   static const List<Color> _senderColors = [
-    Color(0xFF4FC3F7), // Sky Blue
-    Color(0xFFFF8A65), // Coral
-    Color(0xFF81C784), // Mint Green
-    Color(0xFFBA68C8), // Lavender
-    Color(0xFFFFD54F), // Amber
-    Color(0xFFF06292), // Pink
-    Color(0xFF4DB6AC), // Teal
-    Color(0xFFA1887F), // Warm Taupe
-    Color(0xFF7986CB), // Indigo
-    Color(0xFFAED581), // Lime
+    Color(0xFF4FC3F7),
+    Color(0xFFFF8A65),
+    Color(0xFF81C784),
+    Color(0xFFBA68C8),
+    Color(0xFFFFD54F),
+    Color(0xFFF06292),
+    Color(0xFF4DB6AC),
+    Color(0xFFA1887F),
+    Color(0xFF7986CB),
+    Color(0xFFAED581),
   ];
 
   Color _colorForUser(String uid) {
@@ -162,16 +162,19 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     );
   }
 
-  Future<String> _getUsername(String uid) async {
-    if (_userCache.containsKey(uid)) return _userCache[uid]!;
+  Future _getUserProfile(String uid) async {
+    if (_userCache.containsKey(uid)) return _userCache[uid] as Map;
     final res = await _supabase
         .from('profiles')
-        .select('username')
+        .select('username, avatar_url')
         .eq('id', uid)
         .maybeSingle();
-    final name = res?['username']?.toString() ?? 'User';
-    _userCache[uid] = name;
-    return name;
+    final profile = {
+      'username': res?['username']?.toString() ?? 'User',
+      'avatar_url': res?['avatar_url']?.toString(),
+    };
+    _userCache[uid] = profile;
+    return profile;
   }
 
   Future<void> _markGroupMsgsRead(List msgs) async {
@@ -202,25 +205,66 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     _focusNode.unfocus();
     AppPrefs.triggerMessageFeedback();
     final reply = _replyToText;
-    setState(() => _replyToText = null);
-    _scrollToBottom();
 
-    await _supabase.from('group_messages').insert({
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final tempId = 'temp_${DateTime.now().microsecondsSinceEpoch}';
+    final optimistic = {
+      'id': tempId,
       'group_id': widget.groupId,
       'sender_id': myId,
       'content': text,
+      'created_at': nowIso,
       'read_by': [myId],
+      'is_deleted': false,
       if (reply != null) 'reply_to_text': reply,
-    });
-    await _supabase
-        .from('groups')
-        .update({
-          'last_message': text,
-          'last_message_at': DateTime.now().toUtc().toIso8601String(),
-        })
-        .eq('id', widget.groupId);
+    };
 
+    setState(() {
+      _replyToText = null;
+      _messages.insert(0, optimistic);
+    });
     _scrollToBottom();
+
+    try {
+      final inserted = await _supabase
+          .from('group_messages')
+          .insert({
+            'group_id': widget.groupId,
+            'sender_id': myId,
+            'content': text,
+            'read_by': [myId],
+            if (reply != null) 'reply_to_text': reply,
+          })
+          .select()
+          .single();
+
+      if (mounted) {
+        setState(() {
+          final idx = _messages.indexWhere((m) => (m as Map)['id'] == tempId);
+          if (idx != -1) {
+            _messages[idx] = inserted;
+          } else if (!_messages.any(
+            (m) => (m as Map)['id'] == inserted['id'],
+          )) {
+            _messages.insert(0, inserted);
+          }
+        });
+      }
+
+      await _supabase
+          .from('groups')
+          .update({
+            'last_message': text,
+            'last_message_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', widget.groupId);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _messages.removeWhere((m) => (m as Map)['id'] == tempId);
+        });
+      }
+    }
   }
 
   Future<void> _sendPhoto() async {
@@ -298,17 +342,20 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
               ),
               const SizedBox(height: 8),
               ...readBy.map((uid) {
-                return FutureBuilder<String>(
-                  future: _getUsername(uid),
-                  builder: (_, snap) => ListTile(
-                    dense: true,
-                    leading: const Icon(
-                      Icons.done_all_rounded,
-                      size: 18,
-                      color: Colors.cyanAccent,
-                    ),
-                    title: Text(snap.data ?? '...'),
-                  ),
+                return FutureBuilder(
+                  future: _getUserProfile(uid),
+                  builder: (_, snap) {
+                    final data = snap.data as Map?;
+                    return ListTile(
+                      dense: true,
+                      leading: const Icon(
+                        Icons.done_all_rounded,
+                        size: 18,
+                        color: Colors.cyanAccent,
+                      ),
+                      title: Text(data?['username']?.toString() ?? '...'),
+                    );
+                  },
                 );
               }),
             ],
@@ -505,8 +552,8 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                     reverse: true,
                     physics: const BouncingScrollPhysics(),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 12,
+                      horizontal: 8,
+                      vertical: 10,
                     ),
                     itemCount: visibleMsgs.length,
                     itemBuilder: (_, i) {
@@ -560,275 +607,352 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                             key: ValueKey('gswipe_${msg['id']}'),
                             enabled: !isDeleted,
                             onReply: () => _startReply(content),
-                            child: Align(
-                              alignment: isMe
-                                  ? Alignment.centerRight
-                                  : Alignment.centerLeft,
-                              child: GestureDetector(
-                                onLongPress: () => _showMsgMenu(msg, isMe),
-                                onSecondaryTap: () => _showMsgMenu(msg, isMe),
-                                onDoubleTap: () async {
-                                  if (isDeleted) return;
-                                  final quick = AppPrefs.doubleTapEmoji.value;
-                                  await _supabase
-                                      .from('group_messages')
-                                      .update({
-                                        'reaction': reaction == quick
-                                            ? null
-                                            : quick,
-                                      })
-                                      .eq('id', msg['id']);
-                                },
-                                child: Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    if (isBigEmoji)
-                                      Padding(
-                                        padding: EdgeInsets.only(
-                                          top: 4,
-                                          bottom: reaction != null ? 18 : 6,
-                                          left: 6,
-                                          right: 6,
-                                        ),
-                                        child: Column(
-                                          crossAxisAlignment: isMe
-                                              ? CrossAxisAlignment.end
-                                              : CrossAxisAlignment.start,
-                                          children: [
-                                            if (!isMe)
-                                              FutureBuilder<String>(
-                                                future: _getUsername(senderId),
-                                                builder: (_, s) {
-                                                  final uname = s.data ?? '...';
-                                                  return GestureDetector(
-                                                    onTap: () => _openUserInfo(
-                                                      senderId,
-                                                      uname,
-                                                    ),
-                                                    child: Padding(
-                                                      padding:
-                                                          const EdgeInsets.only(
-                                                            bottom: 2,
-                                                            left: 4,
-                                                          ),
-                                                      child: Text(
-                                                        uname,
-                                                        style: TextStyle(
-                                                          fontSize: 12,
-                                                          fontWeight:
-                                                              FontWeight.w700,
-                                                          color: _colorForUser(
-                                                            senderId,
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  );
-                                                },
-                                              ),
-                                            AnimatedEmojiMessage(
-                                              text: content,
-                                              timeText: timeText,
-                                              isMe: isMe,
+                            child: Row(
+                              mainAxisAlignment: isMe
+                                  ? MainAxisAlignment.end
+                                  : MainAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (!isMe)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      top: 6,
+                                      right: 4,
+                                    ),
+                                    child: showTail
+                                        ? FutureBuilder(
+                                            future: _getUserProfile(senderId),
+                                            builder: (_, s) {
+                                              final data = s.data as Map?;
+                                              final uname =
+                                                  data?['username']
+                                                      ?.toString() ??
+                                                  '?';
+                                              final uAvatar =
+                                                  data?['avatar_url']
+                                                      ?.toString();
+                                              return GestureDetector(
+                                                onTap: () => _openUserInfo(
+                                                  senderId,
+                                                  uname,
+                                                ),
+                                                child: FluxAvatar(
+                                                  avatarUrl: uAvatar,
+                                                  name: uname,
+                                                  radius: 14,
+                                                ),
+                                              );
+                                            },
+                                          )
+                                        : const SizedBox(width: 28),
+                                  ),
+                                Flexible(
+                                  child: GestureDetector(
+                                    onLongPress: () => _showMsgMenu(msg, isMe),
+                                    onSecondaryTap: () =>
+                                        _showMsgMenu(msg, isMe),
+                                    onDoubleTap: () async {
+                                      if (isDeleted) return;
+                                      final quick =
+                                          AppPrefs.doubleTapEmoji.value;
+                                      await _supabase
+                                          .from('group_messages')
+                                          .update({
+                                            'reaction': reaction == quick
+                                                ? null
+                                                : quick,
+                                          })
+                                          .eq('id', msg['id']);
+                                    },
+                                    child: Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        if (isBigEmoji)
+                                          Padding(
+                                            padding: EdgeInsets.only(
+                                              top: 4,
+                                              bottom: reaction != null ? 18 : 6,
+                                              left: 4,
+                                              right: 4,
                                             ),
-                                          ],
-                                        ),
-                                      )
-                                    else
-                                      WhatsAppBubble(
-                                        isMe: isMe,
-                                        showTail: showTail,
-                                        color: isMe
-                                            ? FluxTheme.accent
-                                            : (isDark
-                                                  ? const Color(0xFF22242E)
-                                                  : const Color(0xFFE9EBF0)),
-                                        margin: EdgeInsets.only(
-                                          top: showTail ? 6 : 2,
-                                          bottom: reaction != null ? 16 : 2,
-                                          left: isMe ? 0 : (showTail ? 0 : 7),
-                                          right: isMe ? (showTail ? 0 : 7) : 0,
-                                        ),
-                                        padding: hasImg
-                                            ? const EdgeInsets.all(6)
-                                            : const EdgeInsets.fromLTRB(
-                                                12,
-                                                8,
-                                                11,
-                                                6,
-                                              ),
-                                        constraints: BoxConstraints(
-                                          maxWidth:
-                                              MediaQuery.of(context)
-                                                  .size
-                                                  .width *
-                                              0.78,
-                                        ),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            if (!isMe)
-                                              FutureBuilder<String>(
-                                                future: _getUsername(senderId),
-                                                builder: (_, s) {
-                                                  final uname = s.data ?? '...';
-                                                  return GestureDetector(
-                                                    onTap: () => _openUserInfo(
+                                            child: Column(
+                                              crossAxisAlignment: isMe
+                                                  ? CrossAxisAlignment.end
+                                                  : CrossAxisAlignment.start,
+                                              children: [
+                                                if (!isMe && showTail)
+                                                  FutureBuilder(
+                                                    future: _getUserProfile(
                                                       senderId,
-                                                      uname,
                                                     ),
-                                                    child: Padding(
-                                                      padding:
-                                                          const EdgeInsets.only(
-                                                            bottom: 3,
+                                                    builder: (_, s) {
+                                                      final data =
+                                                          s.data as Map?;
+                                                      final uname =
+                                                          data?['username']
+                                                              ?.toString() ??
+                                                          '...';
+                                                      return GestureDetector(
+                                                        onTap: () =>
+                                                            _openUserInfo(
+                                                              senderId,
+                                                              uname,
+                                                            ),
+                                                        child: Padding(
+                                                          padding:
+                                                              const EdgeInsets.only(
+                                                                bottom: 2,
+                                                                left: 4,
+                                                              ),
+                                                          child: Text(
+                                                            uname,
+                                                            style: TextStyle(
+                                                              fontSize: 12,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w700,
+                                                              color:
+                                                                  _colorForUser(
+                                                                    senderId,
+                                                                  ),
+                                                            ),
                                                           ),
-                                                      child: Text(
-                                                        uname,
-                                                        style: TextStyle(
-                                                          fontSize: 12,
-                                                          fontWeight:
-                                                              FontWeight.w700,
-                                                          color: _colorForUser(
-                                                            senderId,
+                                                        ),
+                                                      );
+                                                    },
+                                                  ),
+                                                AnimatedEmojiMessage(
+                                                  text: content,
+                                                  timeText: timeText,
+                                                  isMe: isMe,
+                                                ),
+                                              ],
+                                            ),
+                                          )
+                                        else
+                                          WhatsAppBubble(
+                                            isMe: isMe,
+                                            showTail: showTail,
+                                            color: isMe
+                                                ? FluxTheme.accent
+                                                : (isDark
+                                                      ? const Color(0xFF22242E)
+                                                      : const Color(
+                                                          0xFFE9EBF0,
+                                                        )),
+                                            margin: EdgeInsets.only(
+                                              top: showTail ? 5 : 2,
+                                              bottom: reaction != null ? 16 : 2,
+                                              left: isMe
+                                                  ? 0
+                                                  : (showTail ? 0 : 6),
+                                              right: isMe
+                                                  ? (showTail ? 0 : 6)
+                                                  : 0,
+                                            ),
+                                            padding: hasImg
+                                                ? const EdgeInsets.all(5)
+                                                : const EdgeInsets.fromLTRB(
+                                                    10,
+                                                    5,
+                                                    10,
+                                                    5,
+                                                  ),
+                                            constraints: BoxConstraints(
+                                              maxWidth:
+                                                  MediaQuery.of(context)
+                                                      .size
+                                                      .width *
+                                                  0.74,
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (!isMe && showTail)
+                                                  FutureBuilder(
+                                                    future: _getUserProfile(
+                                                      senderId,
+                                                    ),
+                                                    builder: (_, s) {
+                                                      final data =
+                                                          s.data as Map?;
+                                                      final uname =
+                                                          data?['username']
+                                                              ?.toString() ??
+                                                          '...';
+                                                      return GestureDetector(
+                                                        onTap: () =>
+                                                            _openUserInfo(
+                                                              senderId,
+                                                              uname,
+                                                            ),
+                                                        child: Padding(
+                                                          padding:
+                                                              const EdgeInsets.only(
+                                                                bottom: 2,
+                                                              ),
+                                                          child: Text(
+                                                            uname,
+                                                            style: TextStyle(
+                                                              fontSize: 12,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w700,
+                                                              color:
+                                                                  _colorForUser(
+                                                                    senderId,
+                                                                  ),
+                                                            ),
                                                           ),
+                                                        ),
+                                                      );
+                                                    },
+                                                  ),
+                                                if (replyText != null &&
+                                                    !isDeleted)
+                                                  Container(
+                                                    margin:
+                                                        const EdgeInsets.only(
+                                                          bottom: 5,
+                                                        ),
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 8,
+                                                          vertical: 4,
+                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.black
+                                                          .withValues(
+                                                            alpha: 0.20,
+                                                          ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            8,
+                                                          ),
+                                                      border: const Border(
+                                                        left: BorderSide(
+                                                          color:
+                                                              Colors.cyanAccent,
+                                                          width: 3,
                                                         ),
                                                       ),
                                                     ),
-                                                  );
-                                                },
-                                              ),
-                                            if (replyText != null && !isDeleted)
-                                              Container(
-                                                margin: const EdgeInsets.only(
-                                                  bottom: 6,
-                                                ),
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 8,
-                                                      vertical: 4,
-                                                    ),
-                                                decoration: BoxDecoration(
-                                                  color: Colors.black
-                                                      .withValues(alpha: 0.20),
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                  border: const Border(
-                                                    left: BorderSide(
-                                                      color: Colors.cyanAccent,
-                                                      width: 3,
+                                                    child: Text(
+                                                      replyText,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontSize: 12,
+                                                        color: Colors.white70,
+                                                      ),
                                                     ),
                                                   ),
-                                                ),
-                                                child: Text(
-                                                  replyText,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                    fontSize: 12,
-                                                    color: Colors.white70,
+                                                if (hasImg)
+                                                  GestureDetector(
+                                                    onTap: () => Navigator.push(
+                                                      context,
+                                                      MaterialPageRoute(
+                                                        builder: (_) =>
+                                                            FullScreenImageViewer(
+                                                              imageUrl: img,
+                                                              title: name,
+                                                            ),
+                                                      ),
+                                                    ),
+                                                    child: ClipRRect(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            10,
+                                                          ),
+                                                      child: Image.network(
+                                                        img,
+                                                        width: 220,
+                                                        height: 220,
+                                                        fit: BoxFit.cover,
+                                                        gaplessPlayback: true,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                if (!hasImg ||
+                                                    content != '📷 Photo')
+                                                  Padding(
+                                                    padding: hasImg
+                                                        ? const EdgeInsets.fromLTRB(
+                                                            4,
+                                                            5,
+                                                            4,
+                                                            0,
+                                                          )
+                                                        : EdgeInsets.zero,
+                                                    child: Text(
+                                                      content,
+                                                      style: TextStyle(
+                                                        fontStyle: isDeleted
+                                                            ? FontStyle.italic
+                                                            : FontStyle.normal,
+                                                        color: isMe
+                                                            ? Colors.white
+                                                            : (isDark
+                                                                  ? Colors.white
+                                                                  : Colors
+                                                                        .black87),
+                                                        fontSize: AppPrefs
+                                                            .chatFontSize,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                const SizedBox(height: 2),
+                                                Align(
+                                                  alignment:
+                                                      Alignment.centerRight,
+                                                  widthFactor: 1.0,
+                                                  child: Text(
+                                                    timeText,
+                                                    style: TextStyle(
+                                                      fontSize: 10,
+                                                      color: isMe
+                                                          ? Colors.white70
+                                                          : Colors.grey,
+                                                    ),
                                                   ),
                                                 ),
+                                              ],
+                                            ),
+                                          ),
+                                        if (reaction != null && !isDeleted)
+                                          Positioned(
+                                            bottom: 2,
+                                            right: isMe ? 12 : null,
+                                            left: isMe ? null : 12,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 2,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: isDark
+                                                    ? const Color(0xFF23232D)
+                                                    : Colors.white,
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
                                               ),
-                                            if (hasImg)
-                                              GestureDetector(
-                                                onTap: () => Navigator.push(
-                                                  context,
-                                                  MaterialPageRoute(
-                                                    builder: (_) =>
-                                                        FullScreenImageViewer(
-                                                          imageUrl: img,
-                                                          title: name,
-                                                        ),
-                                                  ),
-                                                ),
-                                                child: ClipRRect(
-                                                  borderRadius:
-                                                      BorderRadius.circular(11),
-                                                  child: Image.network(
-                                                    img,
-                                                    width: 220,
-                                                    height: 220,
-                                                    fit: BoxFit.cover,
-                                                    gaplessPlayback: true,
-                                                  ),
-                                                ),
-                                              ),
-                                            if (!hasImg ||
-                                                content != '📷 Photo')
-                                              Padding(
-                                                padding: hasImg
-                                                    ? const EdgeInsets.fromLTRB(
-                                                        4,
-                                                        6,
-                                                        4,
-                                                        0,
-                                                      )
-                                                    : EdgeInsets.zero,
-                                                child: Text(
-                                                  content,
-                                                  style: TextStyle(
-                                                    fontStyle: isDeleted
-                                                        ? FontStyle.italic
-                                                        : FontStyle.normal,
-                                                    color: isMe
-                                                        ? Colors.white
-                                                        : (isDark
-                                                              ? Colors.white
-                                                              : Colors.black87),
-                                                    fontSize:
-                                                        AppPrefs.chatFontSize,
-                                                  ),
-                                                ),
-                                              ),
-                                            const SizedBox(height: 3),
-                                            Align(
-                                              alignment: Alignment.centerRight,
-                                              widthFactor: 1.0,
                                               child: Text(
-                                                timeText,
-                                                style: TextStyle(
-                                                  fontSize: 10,
-                                                  color: isMe
-                                                      ? Colors.white70
-                                                      : Colors.grey,
+                                                reaction,
+                                                style: const TextStyle(
+                                                  fontSize: 13,
                                                 ),
                                               ),
                                             ),
-                                          ],
-                                        ),
-                                      ),
-                                    if (reaction != null && !isDeleted)
-                                      Positioned(
-                                        bottom: 2,
-                                        right: isMe ? 12 : null,
-                                        left: isMe ? null : 12,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 2,
                                           ),
-                                          decoration: BoxDecoration(
-                                            color: isDark
-                                                ? const Color(0xFF23232D)
-                                                : Colors.white,
-                                            borderRadius: BorderRadius.circular(
-                                              12,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            reaction,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                  ],
+                                      ],
+                                    ),
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
                           ),
                         ],
