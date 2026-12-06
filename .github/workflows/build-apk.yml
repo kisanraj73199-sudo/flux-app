@@ -51,7 +51,18 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: |
           VERSION="1.0.${{ github.run_number }}"
-          echo "{\"version\": \"$VERSION\", \"url\": \"https://github.com/${{ github.repository }}/releases/download/latest/flux.apk\"}" > version.json
+          cat <<EOF > version.json
+          {
+            "version": "$VERSION",
+            "apk_url": "https://github.com/${{ github.repository }}/releases/latest/download/flux.apk",
+            "changelog": [
+              "Flicker-free tab switching & instant DP loading",
+              "Search users mein DP pic fix",
+              "Live working Settings (Vibrate, Tones, Font Size)",
+              "Smart in-app auto-updater with What's New summary"
+            ]
+          }
+          EOFy }}/releases/download/latest/flux.apk\"}" > version.json
 
       - name: Publish Release (Only on main)
         if: github.ref == 'refs/heads/main'
