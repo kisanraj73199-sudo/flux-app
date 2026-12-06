@@ -191,6 +191,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _markMessagesAsRead() async {
+    if (!AppPrefs.readReceipts.value) return;
     final myId = _supabase.auth.currentUser?.id;
     if (myId == null) return;
     await _supabase
@@ -221,6 +222,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final myId = _supabase.auth.currentUser!.id;
     _msgCtrl.clear();
+    AppPrefs.triggerMessageFeedback();
     _onTextChanged('');
 
     if (_editingMessageId != null) {
@@ -1978,7 +1980,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                               .white
                                                                         : Colors
                                                                               .black87)),
-                                                        fontSize: 15,
+                                                        fontSize: AppPrefs
+                                                            .chatFontSize,
                                                       ),
                                                     ),
                                                   ),
@@ -2288,7 +2291,13 @@ class _ChatScreenState extends State<ChatScreen> {
                                           }
                                         },
                                         onChanged: _onTextChanged,
-                                        onSubmitted: (_) => _sendMessage(),
+                                        textInputAction:
+                                            AppPrefs.enterIsSend.value
+                                            ? TextInputAction.send
+                                            : TextInputAction.newline,
+                                        onSubmitted: AppPrefs.enterIsSend.value
+                                            ? (_) => _sendMessage()
+                                            : null,
                                         decoration: InputDecoration(
                                           hintText: _editingMessageId != null
                                               ? 'Edit message...'

@@ -23,23 +23,29 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _supabase = Supabase.instance.client;
-
-  bool _readReceipts = true;
-  bool _showOnlineStatus = true;
-  bool _callScreenProtection = true;
-  bool _enterIsSend = true;
-  bool _messageTones = true;
-  bool _vibrate = true;
-  bool _hdCalls = true;
-  bool _autoDownloadWifi = true;
   bool _deletingAccount = false;
-  String _fontSize = 'Medium';
 
   void _showSnack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
     );
+  }
+
+  Future<void> _updateOnlineVisibility(bool show) async {
+    AppPrefs.showOnlineStatus.value = show;
+    setState(() {});
+    final myId = _supabase.auth.currentUser?.id;
+    if (myId == null) return;
+    try {
+      await _supabase
+          .from('profiles')
+          .update({
+            'is_online': show,
+            'last_seen': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', myId);
+    } catch (_) {}
   }
 
   Future<void> _confirmDeleteAccount() async {
@@ -150,12 +156,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _cycleFontSize() {
-    setState(() {
-      _fontSize = _fontSize == 'Small'
-          ? 'Medium'
-          : (_fontSize == 'Medium' ? 'Large' : 'Small');
-    });
-    _showSnack('Chat font size set to $_fontSize');
+    final cur = AppPrefs.fontSize.value;
+    AppPrefs.fontSize.value = cur == 'Small'
+        ? 'Medium'
+        : (cur == 'Medium' ? 'Large' : 'Small');
+    setState(() {});
+    _showSnack('Chat font size set to ${AppPrefs.fontSize.value}');
   }
 
   Widget _sectionHeader(String title) {
@@ -243,7 +249,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 title: const Text('Font Size'),
-                subtitle: Text(_fontSize),
+                subtitle: Text(AppPrefs.fontSize.value),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _cycleFontSize,
               ),
@@ -261,8 +267,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: const Text('Enter is Send'),
                 subtitle: const Text('Enter key will send your message'),
                 activeColor: FluxTheme.accentGlow,
-                value: _enterIsSend,
-                onChanged: (v) => setState(() => _enterIsSend = v),
+                value: AppPrefs.enterIsSend.value,
+                onChanged: (v) =>
+                    setState(() => AppPrefs.enterIsSend.value = v),
               ),
             ],
           ),
@@ -288,8 +295,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: const Text('Last Seen & Online'),
                 subtitle: const Text('Show when you are active'),
                 activeColor: FluxTheme.accentGlow,
-                value: _showOnlineStatus,
-                onChanged: (v) => setState(() => _showOnlineStatus = v),
+                value: AppPrefs.showOnlineStatus.value,
+                onChanged: _updateOnlineVisibility,
               ),
               _divider(),
               SwitchListTile(
@@ -305,8 +312,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: const Text('Read Receipts'),
                 subtitle: const Text('Show blue ticks when you read messages'),
                 activeColor: FluxTheme.accentGlow,
-                value: _readReceipts,
-                onChanged: (v) => setState(() => _readReceipts = v),
+                value: AppPrefs.readReceipts.value,
+                onChanged: (v) =>
+                    setState(() => AppPrefs.readReceipts.value = v),
               ),
               _divider(),
               SwitchListTile(
@@ -324,8 +332,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   'Block screenshots & recording during calls',
                 ),
                 activeColor: FluxTheme.accentGlow,
-                value: _callScreenProtection,
-                onChanged: (v) => setState(() => _callScreenProtection = v),
+                value: AppPrefs.callScreenProtection.value,
+                onChanged: (v) =>
+                    setState(() => AppPrefs.callScreenProtection.value = v),
               ),
             ],
           ),
@@ -353,8 +362,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   'Play sounds for incoming & outgoing messages',
                 ),
                 activeColor: FluxTheme.accentGlow,
-                value: _messageTones,
-                onChanged: (v) => setState(() => _messageTones = v),
+                value: AppPrefs.messageTones.value,
+                onChanged: (v) {
+                  setState(() => AppPrefs.messageTones.value = v);
+                  if (v) AppPrefs.triggerMessageFeedback();
+                },
               ),
               _divider(),
               SwitchListTile(
@@ -369,8 +381,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 title: const Text('Vibrate'),
                 activeColor: FluxTheme.accentGlow,
-                value: _vibrate,
-                onChanged: (v) => setState(() => _vibrate = v),
+                value: AppPrefs.vibrate.value,
+                onChanged: (v) {
+                  setState(() => AppPrefs.vibrate.value = v);
+                  if (v) AppPrefs.triggerMessageFeedback();
+                },
               ),
               _divider(),
               SwitchListTile(
@@ -382,8 +397,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: const Text('HD Video & Audio Calls'),
                 subtitle: const Text('Use maximum quality supported by device'),
                 activeColor: FluxTheme.accentGlow,
-                value: _hdCalls,
-                onChanged: (v) => setState(() => _hdCalls = v),
+                value: AppPrefs.hdCalls.value,
+                onChanged: (v) => setState(() => AppPrefs.hdCalls.value = v),
               ),
             ],
           ),
@@ -408,8 +423,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 title: const Text('Auto-Download Media on Wi-Fi'),
                 activeColor: FluxTheme.accentGlow,
-                value: _autoDownloadWifi,
-                onChanged: (v) => setState(() => _autoDownloadWifi = v),
+                value: AppPrefs.autoDownloadWifi.value,
+                onChanged: (v) =>
+                    setState(() => AppPrefs.autoDownloadWifi.value = v),
               ),
               _divider(),
               ListTile(

@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/services/call_security.dart';
 import '../../core/theme/flux_theme.dart';
+import '../../core/config/app_prefs.dart';
 
 class CallScreen extends StatefulWidget {
   final String callId;
@@ -155,7 +156,9 @@ class _CallScreenState extends State<CallScreen> {
   void initState() {
     super.initState();
     CallScreen.dismissPip();
-    CallSecurity.setSecure(true);
+    if (AppPrefs.callScreenProtection.value) {
+      CallSecurity.setSecure(true);
+    }
     _isVideo = widget.isVideo;
     _isCameraOn = widget.isVideo;
     _seconds = widget.initialSeconds;

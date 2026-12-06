@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../../core/theme/flux_theme.dart';
+import '../../shared/widgets/flux_avatar.dart';
 import 'chat_screen.dart';
 
 class UserSearchScreen extends StatefulWidget {
@@ -17,53 +17,65 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
   List _results = [];
   bool _loading = false;
 
-  Future<void> _search(String query) async {
-    final clean = query.trim().toLowerCase();
-    if (clean.isEmpty) {
-      setState(() => _results = []);
-      return;
-    }
+  @override
+  void initState() {
+    super.initState();
+    _searchUsers('');
+  }
 
+  Future<void> _searchUsers(String query) async {
+    final myId = _supabase.auth.currentUser?.id;
+    if (myId == null) return;
     setState(() => _loading = true);
     try {
-      final myId = _supabase.auth.currentUser!.id;
-      final data = await _supabase
+      var req = _supabase
           .from('profiles')
-          .select('id, username, bio')
-          .ilike('username', '%$clean%')
-          .neq('id', myId)
-          .limit(20);
+          .select('id, username, bio, avatar_url')
+          .neq('id', myId);
 
+      if (query.trim().isNotEmpty) {
+        req = req.ilike('username', '%${query.trim()}%');
+      }
+
+      final data = await req.order('username').limit(30);
       if (mounted) {
-        setState(() => _results = List.from(data));
+        setState(() {
+          _results = List.from(data);
+        });
       }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _openChat(Map user) async {
+  Future<void> _openOrCreateChat(Map<String, dynamic> user) async {
     final myId = _supabase.auth.currentUser!.id;
     final otherId = user['id'].toString();
-    final ids = [myId, otherId]..sort();
+    final otherUsername = (user['username'] ?? 'User').toString();
 
     final existing = await _supabase
         .from('chats')
         .select('id')
-        .eq('user1_id', ids[0])
-        .eq('user2_id', ids[1])
+        .or(
+          'and(user1_id.eq.$myId,user2_id.eq.$otherId),and(user1_id.eq.$otherId,user2_id.eq.$myId)',
+        )
         .maybeSingle();
 
     String chatId;
     if (existing != null) {
       chatId = existing['id'].toString();
     } else {
-      final created = await _supabase
+      final inserted = await _supabase
           .from('chats')
-          .insert({'user1_id': ids[0], 'user2_id': ids[1]})
+          .insert({
+            'user1_id': myId,
+            'user2_id': otherId,
+            'last_message': '',
+            'last_message_at': DateTime.now().toUtc().toIso8601String(),
+          })
           .select('id')
           .single();
-      chatId = created['id'].toString();
+      chatId = inserted['id'].toString();
     }
 
     if (!mounted) return;
@@ -73,7 +85,7 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
         builder: (_) => ChatScreen(
           chatId: chatId,
           otherUserId: otherId,
-          otherUsername: user['username'].toString(),
+          otherUsername: otherUsername,
         ),
       ),
     );
@@ -91,64 +103,71 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.transparent,
+        backgroundColor: (isDark ? Colors.black : Colors.white).withValues(
+          alpha: 0.7,
+        ),
         elevation: 0,
         title: TextField(
           controller: _searchCtrl,
           autofocus: true,
-          onChanged: _search,
+          onChanged: _searchUsers,
           decoration: const InputDecoration(
             hintText: 'Search username...',
             border: InputBorder.none,
           ),
         ),
+        actions: [
+          if (_searchCtrl.text.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.close_rounded),
+              onPressed: () {
+                _searchCtrl.clear();
+                _searchUsers('');
+              },
+            ),
+        ],
       ),
-      body: _loading
+      body: _loading && _results.isEmpty
           ? const Center(child: CircularProgressIndicator())
           : _results.isEmpty
           ? Center(
               child: Text(
-                _searchCtrl.text.isEmpty
-                    ? 'Type a username to start chatting'
-                    : 'No users found',
+                'No users found',
                 style: TextStyle(
                   color: isDark ? Colors.white54 : Colors.black45,
                 ),
               ),
             )
           : ListView.separated(
+              padding: const EdgeInsets.symmetric(vertical: 8),
               itemCount: _results.length,
               separatorBuilder: (_, _) => Divider(
                 height: 1,
-                indent: 72,
+                indent: 74,
                 color: (isDark ? Colors.white : Colors.black).withValues(
-                  alpha: 0.08,
+                  alpha: 0.07,
                 ),
               ),
               itemBuilder: (context, i) {
-                final user = _results[i] as Map;
-                final username = user['username'].toString();
+                final user = _results[i];
+                final username = (user['username'] ?? 'User').toString();
+                final bio = (user['bio'] ?? '').toString();
+                final avatarUrl = user['avatar_url']?.toString();
+
                 return ListTile(
-                  onTap: () => _openChat(user),
-                  leading: CircleAvatar(
-                    backgroundColor: FluxTheme.accent,
-                    child: Text(
-                      username[0].toUpperCase(),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+                  leading: FluxAvatar(
+                    avatarUrl: avatarUrl,
+                    name: username,
+                    radius: 22,
                   ),
                   title: Text(
                     username,
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  subtitle: Text(
-                    (user['bio'] ?? '').toString(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  subtitle: bio.isNotEmpty
+                      ? Text(bio, maxLines: 1, overflow: TextOverflow.ellipsis)
+                      : null,
+                  onTap: () => _openOrCreateChat(user),
                 );
               },
             ),

@@ -44,7 +44,7 @@ jobs:
       - name: Upload Test APK (For branch1)
         uses: actions/upload-artifact@v4
         with:
-          name: flux-test-apk
+          name: flux-apk 
           path: flux.apk
 
       - name: Generate version.json (Only on main)

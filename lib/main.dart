@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'core/config/supabase_config.dart';
+import 'core/services/flux_cache.dart';
+import 'core/services/update_service.dart';
 import 'core/theme/flux_theme.dart';
 import 'features/auth/auth_screen.dart';
 import 'features/calls/call_screen.dart';
@@ -16,10 +18,10 @@ import 'features/groups/groups_screen.dart';
 import 'features/notifications/notifications_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/settings/settings_screen.dart';
+import 'shared/widgets/flux_avatar.dart';
 import 'shared/widgets/full_screen_image_viewer.dart';
 import 'shared/widgets/glass_container.dart';
-import 'core/services/flux_cache.dart';
-import 'core/services/update_service.dart';
+import 'core/config/app_prefs.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -93,6 +95,7 @@ class _FluxHomeShellState extends State<FluxHomeShell>
   final _supabase = Supabase.instance.client;
   final _chatScrollCtrl = ScrollController();
   final ValueNotifier<bool> _showHeaderSearch = ValueNotifier<bool>(false);
+  late final Stream _chatsStream;
   RealtimeChannel? _incomingCallChannel;
 
   final List<String> _titles = [
@@ -115,6 +118,10 @@ class _FluxHomeShellState extends State<FluxHomeShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _chatsStream = _supabase
+        .from('chats')
+        .stream(primaryKey: ['id'])
+        .order('last_message_at', ascending: false);
     _setOnlineStatus(true);
     _chatScrollCtrl.addListener(_onChatScroll);
     _listenIncomingCalls();
@@ -204,7 +211,7 @@ class _FluxHomeShellState extends State<FluxHomeShell>
       await _supabase
           .from('profiles')
           .update({
-            'is_online': online,
+            'is_online': online && AppPrefs.showOnlineStatus.value,
             'last_seen': DateTime.now().toUtc().toIso8601String(),
           })
           .eq('id', myId);
@@ -235,14 +242,12 @@ class _FluxHomeShellState extends State<FluxHomeShell>
     _showSnack('Call history cleared');
   }
 
-  // Har tab ke liye alag floating 3-dot menu
   void _showTabMenu() {
     final isDark = widget.isDark;
     final topPad = MediaQuery.of(context).padding.top + 56;
 
     List<Widget> buildItems(BuildContext ctx) {
       if (_currentIndex == 0) {
-        // Chats Menu
         return [
           _homeMenuTile(
             icon: isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
@@ -278,7 +283,6 @@ class _FluxHomeShellState extends State<FluxHomeShell>
       }
 
       if (_currentIndex == 1) {
-        // Groups Menu
         return [
           _homeMenuTile(
             icon: Icons.mail_outline_rounded,
@@ -308,7 +312,6 @@ class _FluxHomeShellState extends State<FluxHomeShell>
       }
 
       if (_currentIndex == 3) {
-        // Calls Menu
         return [
           _homeMenuTile(
             icon: Icons.delete_sweep_outlined,
@@ -338,7 +341,6 @@ class _FluxHomeShellState extends State<FluxHomeShell>
         ];
       }
 
-      // Profile Menu (_currentIndex == 4)
       return [
         _homeMenuTile(
           icon: Icons.share_outlined,
@@ -374,6 +376,7 @@ class _FluxHomeShellState extends State<FluxHomeShell>
           color: Colors.redAccent,
           onTap: () async {
             Navigator.pop(ctx);
+            FluxCache.clearAll();
             await _supabase.auth.signOut();
           },
         ),
@@ -645,7 +648,11 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                           fit: StackFit.expand,
                           children: [
                             if (hasAvatar)
-                              Image.network(avatarUrl, fit: BoxFit.cover)
+                              Image.network(
+                                avatarUrl,
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                              )
                             else
                               Container(
                                 decoration: const BoxDecoration(
@@ -695,7 +702,6 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                         ),
                       ),
                     ),
-                    // 4 Quick Icons: Message, Audio Call, Video Call, User Info
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
@@ -916,6 +922,391 @@ class _FluxHomeShellState extends State<FluxHomeShell>
     return '$hour12:$minute $period';
   }
 
+  Widget _buildChatsTab(bool isDark, String myId, double topPad) {
+    return StreamBuilder(
+      initialData: FluxCache.chats,
+      stream: _chatsStream,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final rawChats = List.from(snapshot.data as List);
+        FluxCache.chats = rawChats;
+
+        rawChats.sort((a, b) {
+          final mapA = a as Map;
+          final mapB = b as Map;
+          final pinA = ((mapA['pinned_by'] as List?) ?? [])
+              .map((e) => e.toString())
+              .contains(myId);
+          final pinB = ((mapB['pinned_by'] as List?) ?? [])
+              .map((e) => e.toString())
+              .contains(myId);
+          if (pinA && !pinB) return -1;
+          if (!pinA && pinB) return 1;
+          final tA = (mapA['last_message_at'] ?? '').toString();
+          final tB = (mapB['last_message_at'] ?? '').toString();
+          return tB.compareTo(tA);
+        });
+
+        return ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+          child: CustomScrollView(
+            controller: _chatScrollCtrl,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            slivers: [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(14, topPad + 70, 14, 10),
+                  child: GestureDetector(
+                    onTap: _openSearch,
+                    child: Container(
+                      height: 44,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      decoration: BoxDecoration(
+                        color: (isDark ? Colors.white : Colors.black)
+                            .withValues(alpha: isDark ? 0.08 : 0.06),
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(
+                          color: (isDark ? Colors.white : Colors.black)
+                              .withValues(alpha: 0.07),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.search_rounded,
+                            size: 20,
+                            color: isDark ? Colors.white54 : Colors.black45,
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            'Search Chats',
+                            style: TextStyle(
+                              fontSize: 15,
+                              color: isDark ? Colors.white54 : Colors.black45,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (rawChats.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'No chats yet',
+                          style: TextStyle(
+                            fontSize: 16,
+                            color: isDark ? Colors.white60 : Colors.black54,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        ElevatedButton.icon(
+                          onPressed: _openSearch,
+                          icon: const Icon(Icons.search_rounded, size: 18),
+                          label: const Text('Find Users'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: FluxTheme.accent,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.only(bottom: 112),
+                  sliver: SliverList.separated(
+                    itemCount: rawChats.length,
+                    separatorBuilder: (_, _) => Divider(
+                      height: 1,
+                      indent: 78,
+                      endIndent: 16,
+                      color: (isDark ? Colors.white : Colors.black).withValues(
+                        alpha: isDark ? 0.08 : 0.06,
+                      ),
+                    ),
+                    itemBuilder: (context, i) {
+                      final chat = rawChats[i] as Map;
+                      final chatId = chat['id'].toString();
+                      final otherId = chat['user1_id'] == myId
+                          ? chat['user2_id'].toString()
+                          : chat['user1_id'].toString();
+                      final pinnedBy = (chat['pinned_by'] as List?) ?? [];
+                      final mutedBy = (chat['muted_by'] as List?) ?? [];
+                      final isPinned = pinnedBy
+                          .map((e) => e.toString())
+                          .contains(myId);
+                      final isMuted = mutedBy
+                          .map((e) => e.toString())
+                          .contains(myId);
+
+                      final cachedProfile = FluxCache.profilesById[otherId];
+
+                      return StreamBuilder(
+                        initialData: cachedProfile != null
+                            ? [cachedProfile]
+                            : null,
+                        stream: _supabase
+                            .from('profiles')
+                            .stream(primaryKey: ['id'])
+                            .eq('id', otherId),
+                        builder: (context, userSnap) {
+                          final rows = (userSnap.data as List?) ?? [];
+                          final userData = rows.isNotEmpty
+                              ? rows.first as Map
+                              : null;
+                          if (userData != null) {
+                            FluxCache.profilesById[otherId] = userData;
+                          }
+                          final username =
+                              userData?['username']?.toString() ?? '...';
+                          final avatarUrl = userData?['avatar_url']?.toString();
+                          final isOnline = userData?['is_online'] == true;
+                          final lastMsg = (chat['last_message'] ?? '')
+                              .toString();
+                          final timeText = _formatChatTime(
+                            chat['last_message_at'],
+                          );
+
+                          return StreamBuilder(
+                            initialData: FluxCache.messagesByChat[chatId],
+                            stream: _supabase
+                                .from('messages')
+                                .stream(primaryKey: ['id'])
+                                .eq('chat_id', chatId),
+                            builder: (context, msgSnap) {
+                              final msgs = msgSnap.data ?? [];
+                              final unreadCount = msgs.where((m) {
+                                final map = m as Map;
+                                return map['sender_id'] != myId &&
+                                    map['is_read'] == false;
+                              }).length;
+
+                              return GestureDetector(
+                                onSecondaryTap: () => _showChatActions(
+                                  chatId: chatId,
+                                  username: username,
+                                  unreadCount: unreadCount,
+                                  isPinned: isPinned,
+                                  isMuted: isMuted,
+                                  pinnedBy: pinnedBy,
+                                  mutedBy: mutedBy,
+                                ),
+                                child: InkWell(
+                                  onLongPress: () => _showChatActions(
+                                    chatId: chatId,
+                                    username: username,
+                                    unreadCount: unreadCount,
+                                    isPinned: isPinned,
+                                    isMuted: isMuted,
+                                    pinnedBy: pinnedBy,
+                                    mutedBy: mutedBy,
+                                  ),
+                                  onTap: () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => ChatScreen(
+                                        chatId: chatId,
+                                        otherUserId: otherId,
+                                        otherUsername: username,
+                                      ),
+                                    ),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 11,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        GestureDetector(
+                                          onTap: () => _showDpQuickPopup(
+                                            chatId: chatId,
+                                            otherId: otherId,
+                                            username: username,
+                                            avatarUrl: avatarUrl,
+                                          ),
+                                          child: Stack(
+                                            children: [
+                                              FluxAvatar(
+                                                avatarUrl: avatarUrl,
+                                                name: username,
+                                                radius: 25,
+                                              ),
+                                              if (isOnline)
+                                                Positioned(
+                                                  right: 1,
+                                                  bottom: 1,
+                                                  child: Container(
+                                                    width: 13,
+                                                    height: 13,
+                                                    decoration: BoxDecoration(
+                                                      color: Colors
+                                                          .greenAccent
+                                                          .shade400,
+                                                      shape: BoxShape.circle,
+                                                      border: Border.all(
+                                                        color: isDark
+                                                            ? Colors.black
+                                                            : Colors.white,
+                                                        width: 2.2,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                mainAxisAlignment:
+                                                    MainAxisAlignment
+                                                        .spaceBetween,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Text(
+                                                        username,
+                                                        style: const TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          fontSize: 15.5,
+                                                        ),
+                                                      ),
+                                                      if (isMuted)
+                                                        Padding(
+                                                          padding:
+                                                              const EdgeInsets.only(
+                                                                left: 6,
+                                                              ),
+                                                          child: Icon(
+                                                            Icons
+                                                                .notifications_off_rounded,
+                                                            size: 14,
+                                                            color: isDark
+                                                                ? Colors.white38
+                                                                : Colors
+                                                                      .black38,
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                  if (lastMsg.isNotEmpty)
+                                                    Text(
+                                                      timeText,
+                                                      style: TextStyle(
+                                                        fontSize: 11.5,
+                                                        color: unreadCount > 0
+                                                            ? FluxTheme
+                                                                  .accentGlow
+                                                            : (isDark
+                                                                  ? Colors
+                                                                        .white54
+                                                                  : Colors
+                                                                        .black45),
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 4),
+                                              Row(
+                                                children: [
+                                                  Expanded(
+                                                    child: _LiveChatSubtitle(
+                                                      key: ValueKey(
+                                                        'sub_$chatId',
+                                                      ),
+                                                      chatId: chatId,
+                                                      myId: myId,
+                                                      lastMsg: lastMsg,
+                                                      unreadCount: unreadCount,
+                                                      isDark: isDark,
+                                                    ),
+                                                  ),
+                                                  if (isPinned)
+                                                    Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            left: 6,
+                                                          ),
+                                                      child: Icon(
+                                                        Icons.push_pin_rounded,
+                                                        size: 14,
+                                                        color: isDark
+                                                            ? Colors.white54
+                                                            : Colors.black45,
+                                                      ),
+                                                    ),
+                                                  if (unreadCount > 0)
+                                                    Container(
+                                                      margin:
+                                                          const EdgeInsets.only(
+                                                            left: 8,
+                                                          ),
+                                                      padding:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 7,
+                                                            vertical: 2,
+                                                          ),
+                                                      decoration: BoxDecoration(
+                                                        color: FluxTheme.accent,
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                              12,
+                                                            ),
+                                                      ),
+                                                      child: Text(
+                                                        unreadCount > 99
+                                                            ? '99+'
+                                                            : '$unreadCount',
+                                                        style: const TextStyle(
+                                                          color: Colors.white,
+                                                          fontSize: 11,
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = widget.isDark;
@@ -941,489 +1332,23 @@ class _FluxHomeShellState extends State<FluxHomeShell>
               isDark ? 0.22 : 0.14,
             ),
           ),
-          _currentIndex == 0
-              ? StreamBuilder(
-                  initialData: FluxCache.chats,
-                  stream: _supabase
-                      .from('chats')
-                      .stream(primaryKey: ['id'])
-                      .order('last_message_at', ascending: false),
-                  builder: (context, snapshot) {
-                    if (!snapshot.hasData) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    final rawChats = List.from(snapshot.data as List);
-                    FluxCache.chats = rawChats;
 
-                    // Pinned top par, uske baad latest message time ke hisaab se top par
-                    rawChats.sort((a, b) {
-                      final mapA = a as Map;
-                      final mapB = b as Map;
-                      final pinA = ((mapA['pinned_by'] as List?) ?? [])
-                          .map((e) => e.toString())
-                          .contains(myId);
-                      final pinB = ((mapB['pinned_by'] as List?) ?? [])
-                          .map((e) => e.toString())
-                          .contains(myId);
-                      if (pinA && !pinB) return -1;
-                      if (!pinA && pinB) return 1;
-                      final tA = (mapA['last_message_at'] ?? '').toString();
-                      final tB = (mapB['last_message_at'] ?? '').toString();
-                      return tB.compareTo(tA);
-                    });
+          // IndexedStack: tab switch karne par 0ms switch, 0 flicker, 0 reload
+          IndexedStack(
+            index: _currentIndex,
+            children: [
+              _buildChatsTab(isDark, myId, topPad),
+              const GroupsScreen(),
+              SettingsScreen(
+                isDark: isDark,
+                onToggleTheme: widget.onToggleTheme,
+              ),
+              const CallsScreen(),
+              const ProfileScreen(),
+            ],
+          ),
 
-                    return ScrollConfiguration(
-                      behavior: ScrollConfiguration.of(context)
-                          .copyWith(scrollbars: false),
-                      child: CustomScrollView(
-                        controller: _chatScrollCtrl,
-                        physics: const BouncingScrollPhysics(
-                          parent: AlwaysScrollableScrollPhysics(),
-                        ),
-                        slivers: [
-                          SliverToBoxAdapter(
-                            child: Padding(
-                              padding: EdgeInsets.fromLTRB(
-                                14,
-                                topPad + 70,
-                                14,
-                                10,
-                              ),
-                              child: GestureDetector(
-                                onTap: _openSearch,
-                                child: Container(
-                                  height: 44,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color:
-                                        (isDark ? Colors.white : Colors.black)
-                                            .withValues(
-                                              alpha: isDark ? 0.08 : 0.06,
-                                            ),
-                                    borderRadius: BorderRadius.circular(24),
-                                    border: Border.all(
-                                      color:
-                                          (isDark ? Colors.white : Colors.black)
-                                              .withValues(alpha: 0.07),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.search_rounded,
-                                        size: 20,
-                                        color: isDark
-                                            ? Colors.white54
-                                            : Colors.black45,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Text(
-                                        'Search Chats',
-                                        style: TextStyle(
-                                          fontSize: 15,
-                                          color: isDark
-                                              ? Colors.white54
-                                              : Colors.black45,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (rawChats.isEmpty)
-                            SliverFillRemaining(
-                              hasScrollBody: false,
-                              child: Center(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      'No chats yet',
-                                      style: TextStyle(
-                                        fontSize: 16,
-                                        color: isDark
-                                            ? Colors.white60
-                                            : Colors.black54,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 10),
-                                    ElevatedButton.icon(
-                                      onPressed: _openSearch,
-                                      icon: const Icon(
-                                        Icons.search_rounded,
-                                        size: 18,
-                                      ),
-                                      label: const Text('Find Users'),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: FluxTheme.accent,
-                                        foregroundColor: Colors.white,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            )
-                          else
-                            SliverPadding(
-                              padding: const EdgeInsets.only(bottom: 112),
-                              sliver: SliverList.separated(
-                                itemCount: rawChats.length,
-                                separatorBuilder: (_, _) => Divider(
-                                  height: 1,
-                                  indent: 78,
-                                  endIndent: 16,
-                                  color: (isDark ? Colors.white : Colors.black)
-                                      .withValues(alpha: isDark ? 0.08 : 0.06),
-                                ),
-                                itemBuilder: (context, i) {
-                                  final chat = rawChats[i] as Map;
-                                  final chatId = chat['id'].toString();
-                                  final otherId = chat['user1_id'] == myId
-                                      ? chat['user2_id'].toString()
-                                      : chat['user1_id'].toString();
-                                  final pinnedBy =
-                                      (chat['pinned_by'] as List?) ?? [];
-                                  final mutedBy =
-                                      (chat['muted_by'] as List?) ?? [];
-                                  final isPinned = pinnedBy
-                                      .map((e) => e.toString())
-                                      .contains(myId);
-                                  final isMuted = mutedBy
-                                      .map((e) => e.toString())
-                                      .contains(myId);
-
-                                  return StreamBuilder(
-                                    stream: _supabase
-                                        .from('profiles')
-                                        .stream(primaryKey: ['id'])
-                                        .eq('id', otherId),
-                                    builder: (context, userSnap) {
-                                      final rows =
-                                          (userSnap.data as List?) ?? [];
-                                      final userData = rows.isNotEmpty
-                                          ? rows.first as Map
-                                          : null;
-                                      final username =
-                                          userData?['username']?.toString() ??
-                                          '...';
-                                      final avatarUrl = userData?['avatar_url']
-                                          ?.toString();
-                                      final isOnline =
-                                          userData?['is_online'] == true;
-                                      final lastMsg =
-                                          (chat['last_message'] ?? '')
-                                              .toString();
-                                      final timeText = _formatChatTime(
-                                        chat['last_message_at'],
-                                      );
-
-                                      return StreamBuilder(
-                                        stream: _supabase
-                                            .from('messages')
-                                            .stream(primaryKey: ['id'])
-                                            .eq('chat_id', chatId),
-                                        builder: (context, msgSnap) {
-                                          final msgs =
-                                              (msgSnap.data as List?) ?? [];
-                                          final unreadCount = msgs.where((m) {
-                                            final map = m as Map;
-                                            return map['sender_id'] != myId &&
-                                                map['is_read'] == false;
-                                          }).length;
-
-                                          return GestureDetector(
-                                            onSecondaryTap: () =>
-                                                _showChatActions(
-                                                  chatId: chatId,
-                                                  username: username,
-                                                  unreadCount: unreadCount,
-                                                  isPinned: isPinned,
-                                                  isMuted: isMuted,
-                                                  pinnedBy: pinnedBy,
-                                                  mutedBy: mutedBy,
-                                                ),
-                                            child: InkWell(
-                                              onLongPress: () =>
-                                                  _showChatActions(
-                                                    chatId: chatId,
-                                                    username: username,
-                                                    unreadCount: unreadCount,
-                                                    isPinned: isPinned,
-                                                    isMuted: isMuted,
-                                                    pinnedBy: pinnedBy,
-                                                    mutedBy: mutedBy,
-                                                  ),
-                                              onTap: () => Navigator.push(
-                                                context,
-                                                MaterialPageRoute(
-                                                  builder: (_) => ChatScreen(
-                                                    chatId: chatId,
-                                                    otherUserId: otherId,
-                                                    otherUsername: username,
-                                                  ),
-                                                ),
-                                              ),
-                                              child: Padding(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 16,
-                                                      vertical: 11,
-                                                    ),
-                                                child: Row(
-                                                  children: [
-                                                    GestureDetector(
-                                                      onTap: () =>
-                                                          _showDpQuickPopup(
-                                                            chatId: chatId,
-                                                            otherId: otherId,
-                                                            username: username,
-                                                            avatarUrl:
-                                                                avatarUrl,
-                                                          ),
-                                                      child: Stack(
-                                                        children: [
-                                                          CircleAvatar(
-                                                            radius: 25,
-                                                            backgroundColor:
-                                                                FluxTheme
-                                                                    .accent,
-                                                            backgroundImage:
-                                                                (avatarUrl !=
-                                                                        null &&
-                                                                    avatarUrl
-                                                                        .isNotEmpty)
-                                                                ? NetworkImage(
-                                                                    avatarUrl,
-                                                                  )
-                                                                : null,
-                                                            child:
-                                                                (avatarUrl ==
-                                                                        null ||
-                                                                    avatarUrl
-                                                                        .isEmpty)
-                                                                ? Text(
-                                                                    username.isNotEmpty
-                                                                        ? username[0]
-                                                                              .toUpperCase()
-                                                                        : '?',
-                                                                    style: const TextStyle(
-                                                                      color: Colors
-                                                                          .white,
-                                                                      fontWeight:
-                                                                          FontWeight
-                                                                              .bold,
-                                                                      fontSize:
-                                                                          16,
-                                                                    ),
-                                                                  )
-                                                                : null,
-                                                          ),
-                                                          if (isOnline)
-                                                            Positioned(
-                                                              right: 1,
-                                                              bottom: 1,
-                                                              child: Container(
-                                                                width: 13,
-                                                                height: 13,
-                                                                decoration: BoxDecoration(
-                                                                  color: Colors
-                                                                      .greenAccent
-                                                                      .shade400,
-                                                                  shape: BoxShape
-                                                                      .circle,
-                                                                  border: Border.all(
-                                                                    color:
-                                                                        isDark
-                                                                        ? Colors
-                                                                              .black
-                                                                        : Colors
-                                                                              .white,
-                                                                    width: 2.2,
-                                                                  ),
-                                                                ),
-                                                              ),
-                                                            ),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 14),
-                                                    Expanded(
-                                                      child: Column(
-                                                        crossAxisAlignment:
-                                                            CrossAxisAlignment
-                                                                .start,
-                                                        children: [
-                                                          Row(
-                                                            mainAxisAlignment:
-                                                                MainAxisAlignment
-                                                                    .spaceBetween,
-                                                            children: [
-                                                              Row(
-                                                                children: [
-                                                                  Text(
-                                                                    username,
-                                                                    style: const TextStyle(
-                                                                      fontWeight:
-                                                                          FontWeight
-                                                                              .w600,
-                                                                      fontSize:
-                                                                          15.5,
-                                                                    ),
-                                                                  ),
-                                                                  if (isMuted)
-                                                                    Padding(
-                                                                      padding:
-                                                                          const EdgeInsets.only(
-                                                                            left:
-                                                                                6,
-                                                                          ),
-                                                                      child: Icon(
-                                                                        Icons
-                                                                            .notifications_off_rounded,
-                                                                        size:
-                                                                            14,
-                                                                        color:
-                                                                            isDark
-                                                                            ? Colors.white38
-                                                                            : Colors.black38,
-                                                                      ),
-                                                                    ),
-                                                                ],
-                                                              ),
-                                                              if (lastMsg
-                                                                  .isNotEmpty)
-                                                                Text(
-                                                                  timeText,
-                                                                  style: TextStyle(
-                                                                    fontSize:
-                                                                        11.5,
-                                                                    color:
-                                                                        unreadCount >
-                                                                            0
-                                                                        ? FluxTheme
-                                                                              .accentGlow
-                                                                        : (isDark
-                                                                              ? Colors.white54
-                                                                              : Colors.black45),
-                                                                  ),
-                                                                ),
-                                                            ],
-                                                          ),
-                                                          const SizedBox(
-                                                            height: 4,
-                                                          ),
-                                                          Row(
-                                                            children: [
-                                                              Expanded(
-                                                                child: _LiveChatSubtitle(
-                                                                  key: ValueKey(
-                                                                    'sub_$chatId',
-                                                                  ),
-                                                                  chatId:
-                                                                      chatId,
-                                                                  myId: myId,
-                                                                  lastMsg:
-                                                                      lastMsg,
-                                                                  unreadCount:
-                                                                      unreadCount,
-                                                                  isDark:
-                                                                      isDark,
-                                                                ),
-                                                              ),
-                                                              if (isPinned)
-                                                                Padding(
-                                                                  padding:
-                                                                      const EdgeInsets.only(
-                                                                        left: 6,
-                                                                      ),
-                                                                  child: Icon(
-                                                                    Icons
-                                                                        .push_pin_rounded,
-                                                                    size: 14,
-                                                                    color:
-                                                                        isDark
-                                                                        ? Colors
-                                                                              .white54
-                                                                        : Colors
-                                                                              .black45,
-                                                                  ),
-                                                                ),
-                                                              if (unreadCount >
-                                                                  0)
-                                                                Container(
-                                                                  margin:
-                                                                      const EdgeInsets.only(
-                                                                        left: 8,
-                                                                      ),
-                                                                  padding:
-                                                                      const EdgeInsets.symmetric(
-                                                                        horizontal:
-                                                                            7,
-                                                                        vertical:
-                                                                            2,
-                                                                      ),
-                                                                  decoration: BoxDecoration(
-                                                                    color: FluxTheme
-                                                                        .accent,
-                                                                    borderRadius:
-                                                                        BorderRadius.circular(
-                                                                          12,
-                                                                        ),
-                                                                  ),
-                                                                  child: Text(
-                                                                    unreadCount >
-                                                                            99
-                                                                        ? '99+'
-                                                                        : '$unreadCount',
-                                                                    style: const TextStyle(
-                                                                      color: Colors
-                                                                          .white,
-                                                                      fontSize:
-                                                                          11,
-                                                                      fontWeight:
-                                                                          FontWeight
-                                                                              .bold,
-                                                                    ),
-                                                                  ),
-                                                                ),
-                                                            ],
-                                                          ),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ),
-                                          );
-                                        },
-                                      );
-                                    },
-                                  );
-                                },
-                              ),
-                            ),
-                        ],
-                      ),
-                    );
-                  },
-                )
-              : _currentIndex == 1
-              ? const GroupsScreen()
-              : _currentIndex == 2
-              ? SettingsScreen(
-                  isDark: isDark,
-                  onToggleTheme: widget.onToggleTheme,
-                )
-              : _currentIndex == 3
-              ? const CallsScreen()
-              : const ProfileScreen(),
-
-          // Edge-to-Edge Clean Glass Top Header (Tab-Specific Icons)
+          // Edge-to-Edge Clean Glass Top Header
           Positioned(
             top: 0,
             left: 0,
@@ -1498,7 +1423,6 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                                 icon: const Icon(Icons.favorite_border_rounded),
                               ),
                             ],
-                            // Settings tab (_currentIndex == 2) par koi 3-dot nahi
                             if (_currentIndex != 2)
                               IconButton(
                                 tooltip: 'Menu',
@@ -1634,7 +1558,6 @@ class _FluxHomeShellState extends State<FluxHomeShell>
   }
 }
 
-// Home screen par live typing... / recording... indicator dikhane wala widget
 class _LiveChatSubtitle extends StatefulWidget {
   final String chatId;
   final String myId;
@@ -1658,7 +1581,7 @@ class _LiveChatSubtitle extends StatefulWidget {
 class _LiveChatSubtitleState extends State<_LiveChatSubtitle> {
   final _supabase = Supabase.instance.client;
   late final RealtimeChannel _ch;
-  String? _activity; // 'typing...' ya 'recording audio...'
+  String? _activity;
   Timer? _resetTimer;
 
   @override

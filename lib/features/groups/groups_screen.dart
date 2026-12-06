@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/theme/flux_theme.dart';
+import '../../shared/widgets/flux_avatar.dart';
 import 'group_chat_screen.dart';
 
 class GroupsScreen extends StatefulWidget {
@@ -13,6 +14,22 @@ class GroupsScreen extends StatefulWidget {
 
 class _GroupsScreenState extends State<GroupsScreen> {
   final _supabase = Supabase.instance.client;
+  late final Stream _membersStream;
+  late final Stream _groupsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    final myId = _supabase.auth.currentUser!.id;
+    _membersStream = _supabase
+        .from('group_members')
+        .stream(primaryKey: ['id'])
+        .eq('user_id', myId);
+    _groupsStream = _supabase
+        .from('groups')
+        .stream(primaryKey: ['id'])
+        .order('last_message_at', ascending: false);
+  }
 
   Future<void> _showCreateGroupDialog() async {
     final myId = _supabase.auth.currentUser?.id;
@@ -123,22 +140,10 @@ class _GroupsScreenState extends State<GroupsScreen> {
                           return CheckboxListTile(
                             value: checked,
                             activeColor: FluxTheme.accent,
-                            secondary: CircleAvatar(
-                              backgroundColor: FluxTheme.accent,
-                              backgroundImage:
-                                  (avatar != null && avatar.isNotEmpty)
-                                  ? NetworkImage(avatar)
-                                  : null,
-                              child: (avatar == null || avatar.isEmpty)
-                                  ? Text(
-                                      uname.isNotEmpty
-                                          ? uname[0].toUpperCase()
-                                          : '?',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : null,
+                            secondary: FluxAvatar(
+                              avatarUrl: avatar,
+                              name: uname,
+                              radius: 20,
                             ),
                             title: Text(uname),
                             onChanged: (val) {
@@ -234,16 +239,12 @@ class _GroupsScreenState extends State<GroupsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final myId = _supabase.auth.currentUser!.id;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Stack(
       children: [
         StreamBuilder(
-          stream: _supabase
-              .from('group_members')
-              .stream(primaryKey: ['id'])
-              .eq('user_id', myId),
+          stream: _membersStream,
           builder: (context, memberSnap) {
             if (!memberSnap.hasData) {
               return const Center(child: CircularProgressIndicator());
@@ -287,10 +288,7 @@ class _GroupsScreenState extends State<GroupsScreen> {
             }
 
             return StreamBuilder(
-              stream: _supabase
-                  .from('groups')
-                  .stream(primaryKey: ['id'])
-                  .order('last_message_at', ascending: false),
+              stream: _groupsStream,
               builder: (context, groupSnap) {
                 if (!groupSnap.hasData) {
                   return const Center(child: CircularProgressIndicator());
@@ -325,23 +323,10 @@ class _GroupsScreenState extends State<GroupsScreen> {
                         horizontal: 16,
                         vertical: 6,
                       ),
-                      leading: CircleAvatar(
+                      leading: FluxAvatar(
+                        avatarUrl: avatarUrl,
+                        name: name,
                         radius: 25,
-                        backgroundColor: FluxTheme.accent,
-                        backgroundImage:
-                            (avatarUrl != null && avatarUrl.isNotEmpty)
-                            ? NetworkImage(avatarUrl)
-                            : null,
-                        child: (avatarUrl == null || avatarUrl.isEmpty)
-                            ? Text(
-                                name.isNotEmpty ? name[0].toUpperCase() : 'G',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 17,
-                                ),
-                              )
-                            : null,
                       ),
                       title: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
