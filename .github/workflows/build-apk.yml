@@ -56,10 +56,11 @@ jobs:
             "version": "$VERSION",
             "apk_url": "https://github.com/${{ github.repository }}/releases/latest/download/flux.apk",
             "changelog": [
-              "Flicker-free tab switching & instant DP loading",
-              "Search users mein DP pic fix",
-              "Live working Settings (Vibrate, Tones, Font Size)",
-              "Smart in-app auto-updater with What's New summary"
+              "Keyboard back karne par loading circle & DP bug fixed",
+              "Chat Date Separators (Today, Yesterday, Date pills)",
+              "Big Animated Single Emoji (WhatsApp-style, no bubble)",
+              "1-on-1 mein both-side Delete & Group mein Delete for Everyone/Me",
+              "Real Vibration & Conversation Tones fix"
             ]
           }
           EOFy }}/releases/download/latest/flux.apk\"}" > version.json

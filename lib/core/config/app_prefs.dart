@@ -15,7 +15,6 @@ class AppPrefs {
     '🔥',
   ];
 
-  // Live Working Settings
   static final ValueNotifier<bool> readReceipts = ValueNotifier<bool>(true);
   static final ValueNotifier<bool> showOnlineStatus = ValueNotifier<bool>(true);
   static final ValueNotifier<bool> callScreenProtection = ValueNotifier<bool>(
@@ -41,10 +40,10 @@ class AppPrefs {
 
   static void triggerMessageFeedback() {
     if (messageTones.value) {
-      SystemSound.play(SystemSoundType.click);
+      SystemSound.play(SystemSoundType.alert);
     }
     if (vibrate.value) {
-      HapticFeedback.lightImpact();
+      HapticFeedback.vibrate();
     }
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/config/app_prefs.dart';
 import '../../core/theme/flux_theme.dart';
+import '../../shared/widgets/animated_emoji_message.dart';
+import '../../shared/widgets/chat_date_chip.dart';
+import '../../shared/widgets/flux_avatar.dart';
 import '../../shared/widgets/full_screen_image_viewer.dart';
 import 'group_info_screen.dart';
 
@@ -29,8 +33,56 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   final _picker = ImagePicker();
   final _supabase = Supabase.instance.client;
   final Map<String, String> _userCache = {};
+  final Set _hiddenMsgIds = {};
+
+  StreamSubscription? _groupSub;
+  StreamSubscription? _membersSub;
+  StreamSubscription? _msgsSub;
+
+  Map? _group;
+  List _members = [];
+  List _messages = [];
+  bool _loadingMessages = true;
+
   bool _uploading = false;
   String? _replyToText;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _groupSub = _supabase
+        .from('groups')
+        .stream(primaryKey: ['id'])
+        .eq('id', widget.groupId)
+        .listen((rows) {
+          if (rows.isEmpty || !mounted) return;
+          setState(() => _group = rows.first);
+        });
+
+    _membersSub = _supabase
+        .from('group_members')
+        .stream(primaryKey: ['id'])
+        .eq('group_id', widget.groupId)
+        .listen((rows) {
+          if (!mounted) return;
+          setState(() => _members = List.from(rows));
+        });
+
+    _msgsSub = _supabase
+        .from('group_messages')
+        .stream(primaryKey: ['id'])
+        .eq('group_id', widget.groupId)
+        .order('created_at', ascending: false)
+        .listen((rows) {
+          if (!mounted) return;
+          setState(() {
+            _messages = List.from(rows);
+            _loadingMessages = false;
+          });
+          _markGroupMsgsRead(rows);
+        });
+  }
 
   Future<String> _getUsername(String uid) async {
     if (_userCache.containsKey(uid)) return _userCache[uid]!;
@@ -45,6 +97,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   }
 
   Future<void> _markGroupMsgsRead(List msgs) async {
+    if (!AppPrefs.readReceipts.value) return;
     final myId = _supabase.auth.currentUser?.id;
     if (myId == null) return;
     for (final m in msgs) {
@@ -68,6 +121,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     if (text.isEmpty) return;
     final myId = _supabase.auth.currentUser!.id;
     _msgCtrl.clear();
+    AppPrefs.triggerMessageFeedback();
     final reply = _replyToText;
     setState(() => _replyToText = null);
 
@@ -223,11 +277,11 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
             if (isMe)
               ListTile(
                 leading: const Icon(
-                  Icons.delete_outline_rounded,
+                  Icons.delete_forever_rounded,
                   color: Colors.redAccent,
                 ),
                 title: const Text(
-                  'Delete',
+                  'Delete for Everyone',
                   style: TextStyle(color: Colors.redAccent),
                 ),
                 onTap: () async {
@@ -238,10 +292,19 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                         'is_deleted': true,
                         'content': 'This message was deleted',
                         'image_url': null,
+                        'reaction': null,
                       })
                       .eq('id', msgId);
                 },
               ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded),
+              title: const Text('Delete for Me'),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _hiddenMsgIds.add(msgId));
+              },
+            ),
           ],
         ),
       ),
@@ -260,6 +323,9 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
 
   @override
   void dispose() {
+    _groupSub?.cancel();
+    _membersSub?.cancel();
+    _msgsSub?.cancel();
     _msgCtrl.dispose();
     super.dispose();
   }
@@ -269,168 +335,168 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     final myId = _supabase.auth.currentUser!.id;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return StreamBuilder(
-      stream: _supabase
-          .from('groups')
-          .stream(primaryKey: ['id'])
-          .eq('id', widget.groupId),
-      builder: (context, groupSnap) {
-        final gRows = (groupSnap.data as List?) ?? [];
-        final group = gRows.isNotEmpty ? gRows.first as Map : null;
-        final name = group?['name']?.toString() ?? widget.groupName;
-        final avatarUrl = group?['avatar_url']?.toString();
-        final onlyAdminsSend = group?['only_admins_can_send'] == true;
+    final name = _group?['name']?.toString() ?? widget.groupName;
+    final avatarUrl = _group?['avatar_url']?.toString();
+    final onlyAdminsSend = _group?['only_admins_can_send'] == true;
 
-        return StreamBuilder(
-          stream: _supabase
-              .from('group_members')
-              .stream(primaryKey: ['id'])
-              .eq('group_id', widget.groupId),
-          builder: (context, memSnap) {
-            final members = (memSnap.data as List?) ?? [];
-            String myRole = 'member';
-            for (final m in members) {
-              final map = m as Map;
-              if (map['user_id'] == myId) {
-                myRole = (map['role'] ?? 'member').toString();
-                break;
-              }
-            }
-            final canSend =
-                !onlyAdminsSend || myRole == 'admin' || myRole == 'co_admin';
+    String myRole = 'member';
+    for (final m in _members) {
+      final map = m as Map;
+      if (map['user_id'] == myId) {
+        myRole = (map['role'] ?? 'member').toString();
+        break;
+      }
+    }
+    final canSend =
+        !onlyAdminsSend || myRole == 'admin' || myRole == 'co_admin';
 
-            return Scaffold(
-              appBar: AppBar(
-                backgroundColor: (isDark ? Colors.black : Colors.white)
-                    .withValues(alpha: 0.65),
-                elevation: 0,
-                titleSpacing: 0,
-                title: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => GroupInfoScreen(
-                        groupId: widget.groupId,
-                        groupName: name,
+    final visibleMsgs = _messages
+        .where((m) => !_hiddenMsgIds.contains((m as Map)['id'].toString()))
+        .toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: (isDark ? Colors.black : Colors.white).withValues(
+          alpha: 0.65,
+        ),
+        elevation: 0,
+        titleSpacing: 0,
+        title: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) =>
+                  GroupInfoScreen(groupId: widget.groupId, groupName: name),
+            ),
+          ),
+          child: Row(
+            children: [
+              FluxAvatar(avatarUrl: avatarUrl, name: name, radius: 18),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ),
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 18,
-                        backgroundColor: FluxTheme.accent,
-                        backgroundImage:
-                            (avatarUrl != null && avatarUrl.isNotEmpty)
-                            ? NetworkImage(avatarUrl)
-                            : null,
-                        child: (avatarUrl == null || avatarUrl.isEmpty)
-                            ? Text(
-                                name.isNotEmpty ? name[0].toUpperCase() : 'G',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              )
-                            : null,
+                    Text(
+                      '${_members.length} members · tap for info',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: isDark ? Colors.white54 : Colors.black54,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              '${members.length} members · tap for info',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: isDark ? Colors.white54 : Colors.black54,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-              body: Column(
-                children: [
-                  Expanded(
-                    child: StreamBuilder(
-                      stream: _supabase
-                          .from('group_messages')
-                          .stream(primaryKey: ['id'])
-                          .eq('group_id', widget.groupId)
-                          .order('created_at', ascending: false),
-                      builder: (context, msgSnap) {
-                        if (!msgSnap.hasData) {
-                          return const Center(
-                            child: CircularProgressIndicator(),
-                          );
-                        }
-                        final msgs = msgSnap.data as List;
-                        _markGroupMsgsRead(msgs);
+            ],
+          ),
+        ),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: _loadingMessages
+                ? const Center(child: CircularProgressIndicator())
+                : visibleMsgs.isEmpty
+                ? Center(
+                    child: Text(
+                      'Start chatting in $name',
+                      style: TextStyle(
+                        color: isDark ? Colors.white54 : Colors.black45,
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    reverse: true,
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    itemCount: visibleMsgs.length,
+                    itemBuilder: (_, i) {
+                      final msg = visibleMsgs[i] as Map;
+                      final currentDt =
+                          DateTime.tryParse(
+                            (msg['created_at'] ?? '').toString(),
+                          ) ??
+                          DateTime.now();
 
-                        if (msgs.isEmpty) {
-                          return Center(
-                            child: Text(
-                              'Start chatting in $name',
-                              style: TextStyle(
-                                color: isDark ? Colors.white54 : Colors.black45,
-                              ),
-                            ),
-                          );
-                        }
+                      bool showDateChip = i == visibleMsgs.length - 1;
+                      if (!showDateChip) {
+                        final olderMsg = visibleMsgs[i + 1] as Map;
+                        final olderDt =
+                            DateTime.tryParse(
+                              (olderMsg['created_at'] ?? '').toString(),
+                            ) ??
+                            currentDt;
+                        showDateChip = !ChatDateChip.isSameDay(
+                          currentDt,
+                          olderDt,
+                        );
+                      }
 
-                        return ListView.builder(
-                          reverse: true,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 12,
-                          ),
-                          itemCount: msgs.length,
-                          itemBuilder: (_, i) {
-                            final msg = msgs[i] as Map;
-                            final isMe = msg['sender_id'] == myId;
-                            final isDeleted = msg['is_deleted'] == true;
-                            final content = (msg['content'] ?? '').toString();
-                            final img = msg['image_url']?.toString();
-                            final hasImg =
-                                img != null && img.isNotEmpty && !isDeleted;
-                            final reaction = msg['reaction']?.toString();
+                      final isMe = msg['sender_id'] == myId;
+                      final isDeleted = msg['is_deleted'] == true;
+                      final content = (msg['content'] ?? '').toString();
+                      final img = msg['image_url']?.toString();
+                      final hasImg =
+                          img != null && img.isNotEmpty && !isDeleted;
+                      final reaction = msg['reaction']?.toString();
+                      final timeText = _formatTime(msg['created_at']);
 
-                            return Align(
-                              alignment: isMe
-                                  ? Alignment.centerRight
-                                  : Alignment.centerLeft,
-                              child: GestureDetector(
-                                onLongPress: () => _showMsgMenu(msg, isMe),
-                                onSecondaryTap: () => _showMsgMenu(msg, isMe),
-                                onDoubleTap: () async {
-                                  if (isDeleted) return;
-                                  final quick = AppPrefs.doubleTapEmoji.value;
-                                  await _supabase
-                                      .from('group_messages')
-                                      .update({
-                                        'reaction': reaction == quick
-                                            ? null
-                                            : quick,
-                                      })
-                                      .eq('id', msg['id']);
-                                },
-                                child: Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
+                      final isBigEmoji =
+                          !isDeleted &&
+                          !hasImg &&
+                          AnimatedEmojiMessage.isEmojiOnly(content);
+
+                      return Column(
+                        children: [
+                          if (showDateChip) ChatDateChip(date: currentDt),
+                          Align(
+                            alignment: isMe
+                                ? Alignment.centerRight
+                                : Alignment.centerLeft,
+                            child: GestureDetector(
+                              onLongPress: () => _showMsgMenu(msg, isMe),
+                              onSecondaryTap: () => _showMsgMenu(msg, isMe),
+                              onDoubleTap: () async {
+                                if (isDeleted) return;
+                                final quick = AppPrefs.doubleTapEmoji.value;
+                                await _supabase
+                                    .from('group_messages')
+                                    .update({
+                                      'reaction': reaction == quick
+                                          ? null
+                                          : quick,
+                                    })
+                                    .eq('id', msg['id']);
+                              },
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  if (isBigEmoji)
+                                    Padding(
+                                      padding: EdgeInsets.only(
+                                        top: 4,
+                                        bottom: reaction != null ? 18 : 6,
+                                      ),
+                                      child: AnimatedEmojiMessage(
+                                        text: content,
+                                        timeText: timeText,
+                                        isMe: isMe,
+                                      ),
+                                    )
+                                  else
                                     Container(
                                       margin: EdgeInsets.only(
                                         top: 4,
@@ -503,6 +569,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                                                   width: 220,
                                                   height: 220,
                                                   fit: BoxFit.cover,
+                                                  gaplessPlayback: true,
                                                 ),
                                               ),
                                             ),
@@ -518,12 +585,12 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                                                     : (isDark
                                                           ? Colors.white
                                                           : Colors.black87),
-                                                fontSize: 15,
+                                                fontSize: AppPrefs.chatFontSize,
                                               ),
                                             ),
                                           const SizedBox(height: 3),
                                           Text(
-                                            _formatTime(msg['created_at']),
+                                            timeText,
                                             style: TextStyle(
                                               fontSize: 10,
                                               color: isMe
@@ -534,130 +601,128 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                                         ],
                                       ),
                                     ),
-                                    if (reaction != null && !isDeleted)
-                                      Positioned(
-                                        bottom: 2,
-                                        right: isMe ? 8 : null,
-                                        left: isMe ? null : 8,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: isDark
-                                                ? const Color(0xFF23232D)
-                                                : Colors.white,
-                                            borderRadius: BorderRadius.circular(
-                                              12,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            reaction,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                            ),
+                                  if (reaction != null && !isDeleted)
+                                    Positioned(
+                                      bottom: 2,
+                                      right: isMe ? 8 : null,
+                                      left: isMe ? null : 8,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: isDark
+                                              ? const Color(0xFF23232D)
+                                              : Colors.white,
+                                          borderRadius: BorderRadius.circular(
+                                            12,
                                           ),
                                         ),
+                                        child: Text(
+                                          reaction,
+                                          style: const TextStyle(fontSize: 13),
+                                        ),
                                       ),
-                                  ],
-                                ),
+                                    ),
+                                ],
                               ),
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                  if (!canSend)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(16),
-                      color: (isDark ? Colors.black : Colors.white).withValues(
-                        alpha: 0.7,
-                      ),
-                      child: SafeArea(
-                        top: false,
-                        child: Text(
-                          'Only Admins can send messages to this group.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: isDark ? Colors.white60 : Colors.black54,
+                            ),
                           ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
+          if (!canSend)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              color: (isDark ? Colors.black : Colors.white).withValues(
+                alpha: 0.7,
+              ),
+              child: SafeArea(
+                top: false,
+                child: Text(
+                  'Only Admins can send messages to this group.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: isDark ? Colors.white60 : Colors.black54,
+                  ),
+                ),
+              ),
+            )
+          else
+            ClipRRect(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                  color: (isDark ? Colors.black : Colors.white).withValues(
+                    alpha: 0.5,
+                  ),
+                  child: SafeArea(
+                    top: false,
+                    child: Row(
+                      children: [
+                        IconButton(
+                          onPressed: _uploading ? null : _sendPhoto,
+                          icon: _uploading
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.photo_outlined),
                         ),
-                      ),
-                    )
-                  else
-                    ClipRRect(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                        child: Container(
-                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-                          color: (isDark ? Colors.black : Colors.white)
-                              .withValues(alpha: 0.5),
-                          child: SafeArea(
-                            top: false,
-                            child: Row(
-                              children: [
-                                IconButton(
-                                  onPressed: _uploading ? null : _sendPhoto,
-                                  icon: _uploading
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : const Icon(Icons.photo_outlined),
-                                ),
-                                Expanded(
-                                  child: TextField(
-                                    controller: _msgCtrl,
-                                    onSubmitted: (_) => _sendMessage(),
-                                    decoration: InputDecoration(
-                                      hintText: 'Message $name...',
-                                      filled: true,
-                                      fillColor:
-                                          (isDark ? Colors.white : Colors.black)
-                                              .withValues(alpha: 0.08),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(24),
-                                        borderSide: BorderSide.none,
-                                      ),
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                            horizontal: 16,
-                                            vertical: 10,
-                                          ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                CircleAvatar(
-                                  radius: 23,
-                                  backgroundColor: FluxTheme.accent,
-                                  child: IconButton(
-                                    icon: const Icon(
-                                      Icons.send_rounded,
-                                      color: Colors.white,
-                                      size: 20,
-                                    ),
-                                    onPressed: _sendMessage,
-                                  ),
-                                ),
-                              ],
+                        Expanded(
+                          child: TextField(
+                            controller: _msgCtrl,
+                            textInputAction: AppPrefs.enterIsSend.value
+                                ? TextInputAction.send
+                                : TextInputAction.newline,
+                            onSubmitted: AppPrefs.enterIsSend.value
+                                ? (_) => _sendMessage()
+                                : null,
+                            decoration: InputDecoration(
+                              hintText: 'Message $name...',
+                              filled: true,
+                              fillColor: (isDark ? Colors.white : Colors.black)
+                                  .withValues(alpha: 0.08),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(24),
+                                borderSide: BorderSide.none,
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 10,
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                        const SizedBox(width: 8),
+                        CircleAvatar(
+                          radius: 23,
+                          backgroundColor: FluxTheme.accent,
+                          child: IconButton(
+                            icon: const Icon(
+                              Icons.send_rounded,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                            onPressed: _sendMessage,
+                          ),
+                        ),
+                      ],
                     ),
-                ],
+                  ),
+                ),
               ),
-            );
-          },
-        );
-      },
+            ),
+        ],
+      ),
     );
   }
 }
