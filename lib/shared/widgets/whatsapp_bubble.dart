@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -16,7 +18,7 @@ class WhatsAppBubble extends StatelessWidget {
     required this.color,
     required this.isMe,
     this.showTail = true,
-    this.padding = const EdgeInsets.fromLTRB(10, 6, 10, 5),
+    this.padding = const EdgeInsets.fromLTRB(12, 6, 12, 6),
     this.margin = EdgeInsets.zero,
     this.constraints,
   });
@@ -61,62 +63,70 @@ class _WhatsAppBubblePainter extends CustomPainter {
       ..color = color
       ..style = PaintingStyle.fill;
 
-    const double r = 11.0;
     const double tailW = 6.0;
     const double tailH = 9.0;
+
+    final double maxR = math.min(size.height / 2, size.width / 2);
+    final double outerR = math.min(20.0, maxR);
+    final double innerR = showTail ? math.min(16.0, maxR) : math.min(9.0, maxR);
 
     final path = Path();
 
     if (isMe) {
       final double rightEdge = showTail ? size.width - tailW : size.width;
 
-      path.moveTo(r, 0);
+      path.moveTo(outerR, 0);
       if (showTail) {
         path.lineTo(size.width - 1.0, 0);
         path.quadraticBezierTo(size.width + 0.8, 0, size.width - 1.2, 2.5);
         path.lineTo(rightEdge, tailH);
       } else {
-        path.lineTo(rightEdge - r, 0);
-        path.quadraticBezierTo(rightEdge, 0, rightEdge, r);
+        path.lineTo(rightEdge - innerR, 0);
+        path.quadraticBezierTo(rightEdge, 0, rightEdge, innerR);
       }
-      path.lineTo(rightEdge, size.height - r);
+      path.lineTo(rightEdge, size.height - innerR);
       path.quadraticBezierTo(
         rightEdge,
         size.height,
-        rightEdge - r,
+        rightEdge - innerR,
         size.height,
       );
-      path.lineTo(r, size.height);
-      path.quadraticBezierTo(0, size.height, 0, size.height - r);
-      path.lineTo(0, r);
-      path.quadraticBezierTo(0, 0, r, 0);
+      path.lineTo(outerR, size.height);
+      path.quadraticBezierTo(0, size.height, 0, size.height - outerR);
+      path.lineTo(0, outerR);
+      path.quadraticBezierTo(0, 0, outerR, 0);
     } else {
       final double leftEdge = showTail ? tailW : 0;
 
       if (showTail) {
         path.moveTo(1.0, 0);
-        path.lineTo(size.width - r, 0);
+        path.lineTo(size.width - outerR, 0);
       } else {
-        path.moveTo(leftEdge + r, 0);
-        path.lineTo(size.width - r, 0);
+        path.moveTo(leftEdge + innerR, 0);
+        path.lineTo(size.width - outerR, 0);
       }
-      path.quadraticBezierTo(size.width, 0, size.width, r);
-      path.lineTo(size.width, size.height - r);
+      path.quadraticBezierTo(size.width, 0, size.width, outerR);
+      path.lineTo(size.width, size.height - outerR);
       path.quadraticBezierTo(
         size.width,
         size.height,
-        size.width - r,
+        size.width - outerR,
         size.height,
       );
-      path.lineTo(leftEdge + r, size.height);
-      path.quadraticBezierTo(leftEdge, size.height, leftEdge, size.height - r);
+      path.lineTo(leftEdge + innerR, size.height);
+      path.quadraticBezierTo(
+        leftEdge,
+        size.height,
+        leftEdge,
+        size.height - innerR,
+      );
       if (showTail) {
         path.lineTo(leftEdge, tailH);
         path.lineTo(1.2, 2.5);
         path.quadraticBezierTo(-0.8, 0, 1.0, 0);
       } else {
-        path.lineTo(leftEdge, r);
-        path.quadraticBezierTo(leftEdge, 0, leftEdge + r, 0);
+        path.lineTo(leftEdge, innerR);
+        path.quadraticBezierTo(leftEdge, 0, leftEdge + innerR, 0);
       }
     }
 

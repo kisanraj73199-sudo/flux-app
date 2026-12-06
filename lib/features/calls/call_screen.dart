@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/config/app_prefs.dart';
 import '../../core/services/call_security.dart';
 import '../../core/theme/flux_theme.dart';
-import '../../core/config/app_prefs.dart';
 
 class CallScreen extends StatefulWidget {
   final String callId;
@@ -35,7 +39,6 @@ class CallScreen extends StatefulWidget {
     _pipEntry = null;
   }
 
-  // Call end/miss hone par 1-on-1 chat mein automatic call log message bhejta hai
   static Future<void> logCallToChat({
     required String otherUserId,
     required bool isVideo,
@@ -135,12 +138,27 @@ class CallScreen extends StatefulWidget {
 }
 
 class _CallScreenState extends State<CallScreen> {
+  static const MethodChannel _feedbackChannel = MethodChannel('flux/feedback');
   final _supabase = Supabase.instance.client;
+
   late final Stream _callStream;
+  StreamSubscription? _otherProfileSub;
+  RealtimeChannel? _signalChannel;
+
+  final RTCVideoRenderer _localRenderer = RTCVideoRenderer();
+  final RTCVideoRenderer _remoteRenderer = RTCVideoRenderer();
+  RTCPeerConnection? _peerConnection;
+  MediaStream? _localStream;
+  bool _renderersReady = false;
+  bool _hasRemoteVideo = false;
+  bool _swapLocalMain = false;
+  bool _webrtcStarted = false;
+
   Timer? _durationTimer;
   Timer? _ringTimeoutTimer;
 
   String _status = 'ringing';
+  bool _otherIsOnline = false;
   int _seconds = 0;
   bool _isVideo = false;
   bool _isMuted = false;
@@ -161,14 +179,22 @@ class _CallScreenState extends State<CallScreen> {
     }
     _isVideo = widget.isVideo;
     _isCameraOn = widget.isVideo;
+    _isSpeaker = widget.isVideo;
     _seconds = widget.initialSeconds;
+
+    _initRenderers();
+    _watchOtherOnlineStatus();
+
     if (_seconds > 0) {
       _status = 'accepted';
       _startTimer();
-    } else if (!widget.isIncoming) {
-      // 30 second baad auto-cut (Missed Call)
+      _startWebRTC();
+    } else if (widget.isIncoming) {
+      _playRingtone();
+    } else {
       _ringTimeoutTimer = Timer(const Duration(seconds: 30), () async {
         if (_status == 'ringing' && mounted) {
+          await _stopRinging();
           await _supabase
               .from('calls')
               .update({
@@ -186,6 +212,193 @@ class _CallScreenState extends State<CallScreen> {
         .from('calls')
         .stream(primaryKey: ['id'])
         .eq('id', widget.callId);
+  }
+
+  void _watchOtherOnlineStatus() {
+    _otherProfileSub = _supabase
+        .from('profiles')
+        .stream(primaryKey: ['id'])
+        .eq('id', widget.otherUserId)
+        .listen((rows) {
+          if (rows.isEmpty || !mounted) return;
+          final online = rows.first['is_online'] == true;
+          final wasOnline = _otherIsOnline;
+          setState(() => _otherIsOnline = online);
+          if (!widget.isIncoming && _status == 'ringing') {
+            if (online && !wasOnline) {
+              _playRingback();
+            } else if (!online) {
+              _stopRinging();
+            }
+          }
+        }, onError: (_) {});
+  }
+
+  Future<void> _playRingtone() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        await _feedbackChannel.invokeMethod('startRingtone');
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _playRingback() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        await _feedbackChannel.invokeMethod('startRingback');
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _stopRinging() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        await _feedbackChannel.invokeMethod('stopRingtone');
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _initRenderers() async {
+    await _localRenderer.initialize();
+    await _remoteRenderer.initialize();
+    if (mounted) {
+      setState(() => _renderersReady = true);
+    }
+    if (_isVideo) {
+      await _initLocalMedia(video: true);
+    }
+  }
+
+  Future<void> _initLocalMedia({required bool video}) async {
+    if (_localStream != null) return;
+    try {
+      final constraints = <String, dynamic>{
+        'audio': {
+          'echoCancellation': true,
+          'noiseSuppression': true,
+          'autoGainControl': true,
+        },
+        'video': video
+            ? {
+                'facingMode': _isFrontCamera ? 'user' : 'environment',
+                'width': {'ideal': 1280},
+                'height': {'ideal': 720},
+                'frameRate': {'ideal': 30},
+              }
+            : false,
+      };
+      final stream = await navigator.mediaDevices.getUserMedia(constraints);
+      _localStream = stream;
+      _localRenderer.srcObject = stream;
+      if (!kIsWeb && Platform.isAndroid) {
+        await Helper.setSpeakerphoneOn(_isSpeaker);
+      }
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  Future<void> _startWebRTC() async {
+    if (_webrtcStarted) return;
+    _webrtcStarted = true;
+    await _stopRinging();
+
+    await _initLocalMedia(video: _isVideo);
+
+    final config = <String, dynamic>{
+      'iceServers': [
+        {'urls': 'stun:stun.l.google.com:19302'},
+        {'urls': 'stun:stun1.l.google.com:19302'},
+      ],
+    };
+
+    _peerConnection = await createPeerConnection(config);
+
+    if (_localStream != null) {
+      for (final track in _localStream!.getTracks()) {
+        await _peerConnection!.addTrack(track, _localStream!);
+      }
+    }
+
+    _peerConnection!.onTrack = (RTCTrackEvent event) {
+      if (event.streams.isNotEmpty) {
+        _remoteRenderer.srcObject = event.streams.first;
+        if (mounted) {
+          setState(() {
+            _hasRemoteVideo = event.streams.first.getVideoTracks().isNotEmpty;
+          });
+        }
+      }
+    };
+
+    final myId = _supabase.auth.currentUser?.id ?? '';
+    _signalChannel = _supabase.channel('webrtc_${widget.callId}');
+
+    _peerConnection!.onIceCandidate = (RTCIceCandidate candidate) {
+      if (candidate.candidate != null) {
+        _signalChannel?.sendBroadcastMessage(
+          event: 'ice',
+          payload: {
+            'sender': myId,
+            'candidate': candidate.candidate,
+            'sdpMid': candidate.sdpMid,
+            'sdpMLineIndex': candidate.sdpMLineIndex,
+          },
+        );
+      }
+    };
+
+    _signalChannel!
+        .onBroadcast(
+          event: 'offer',
+          callback: (payload) async {
+            if (payload['sender'] == myId || _peerConnection == null) return;
+            await _peerConnection!.setRemoteDescription(
+              RTCSessionDescription(payload['sdp'], payload['type']),
+            );
+            final answer = await _peerConnection!.createAnswer();
+            await _peerConnection!.setLocalDescription(answer);
+            _signalChannel?.sendBroadcastMessage(
+              event: 'answer',
+              payload: {'sender': myId, 'sdp': answer.sdp, 'type': answer.type},
+            );
+          },
+        )
+        .onBroadcast(
+          event: 'answer',
+          callback: (payload) async {
+            if (payload['sender'] == myId || _peerConnection == null) return;
+            await _peerConnection!.setRemoteDescription(
+              RTCSessionDescription(payload['sdp'], payload['type']),
+            );
+          },
+        )
+        .onBroadcast(
+          event: 'ice',
+          callback: (payload) async {
+            if (payload['sender'] == myId || _peerConnection == null) return;
+            try {
+              await _peerConnection!.addCandidate(
+                RTCIceCandidate(
+                  payload['candidate'],
+                  payload['sdpMid'],
+                  payload['sdpMLineIndex'],
+                ),
+              );
+            } catch (_) {}
+          },
+        )
+        .subscribe((status, _) async {
+          if (status == RealtimeSubscribeStatus.subscribed &&
+              !widget.isIncoming &&
+              _peerConnection != null) {
+            final offer = await _peerConnection!.createOffer();
+            await _peerConnection!.setLocalDescription(offer);
+            _signalChannel?.sendBroadcastMessage(
+              event: 'offer',
+              payload: {'sender': myId, 'sdp': offer.sdp, 'type': offer.type},
+            );
+          }
+        });
   }
 
   Future<void> _logOnce(String finalStatus) async {
@@ -215,10 +428,12 @@ class _CallScreenState extends State<CallScreen> {
 
   Future<void> _acceptCall() async {
     _ringTimeoutTimer?.cancel();
+    await _stopRinging();
     await _supabase
         .from('calls')
         .update({'status': 'accepted'})
         .eq('id', widget.callId);
+    _startWebRTC();
   }
 
   Future<void> _toggleAudioVideo() async {
@@ -227,10 +442,46 @@ class _CallScreenState extends State<CallScreen> {
       _isVideo = nextVideo;
       _isCameraOn = nextVideo;
     });
+    if (nextVideo && _localStream == null) {
+      await _initLocalMedia(video: true);
+    } else if (_localStream != null) {
+      for (final t in _localStream!.getVideoTracks()) {
+        t.enabled = nextVideo;
+      }
+    }
     await _supabase
         .from('calls')
         .update({'call_type': nextVideo ? 'video' : 'audio'})
         .eq('id', widget.callId);
+  }
+
+  Future<void> _flipCamera() async {
+    setState(() => _isFrontCamera = !_isFrontCamera);
+    final videoTracks = _localStream?.getVideoTracks() ?? [];
+    if (videoTracks.isNotEmpty) {
+      try {
+        await Helper.switchCamera(videoTracks.first);
+      } catch (_) {}
+    }
+  }
+
+  void _toggleMute() {
+    final next = !_isMuted;
+    setState(() => _isMuted = next);
+    final audioTracks = _localStream?.getAudioTracks() ?? [];
+    for (final t in audioTracks) {
+      t.enabled = !next;
+    }
+  }
+
+  Future<void> _toggleSpeaker() async {
+    final next = !_isSpeaker;
+    setState(() => _isSpeaker = next);
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        await Helper.setSpeakerphoneOn(next);
+      } catch (_) {}
+    }
   }
 
   Future<void> _showAddMemberSheet() async {
@@ -389,6 +640,7 @@ class _CallScreenState extends State<CallScreen> {
 
   Future<void> _endOrDeclineCall() async {
     _ringTimeoutTimer?.cancel();
+    await _stopRinging();
     final nextStatus = (widget.isIncoming && _status == 'ringing')
         ? 'declined'
         : (_status == 'ringing' ? 'missed' : 'ended');
@@ -406,6 +658,7 @@ class _CallScreenState extends State<CallScreen> {
   void _closeScreen() {
     if (_hasPopped || !mounted) return;
     _hasPopped = true;
+    _stopRinging();
     CallSecurity.setSecure(false);
     Navigator.pop(context);
   }
@@ -414,6 +667,16 @@ class _CallScreenState extends State<CallScreen> {
   void dispose() {
     _durationTimer?.cancel();
     _ringTimeoutTimer?.cancel();
+    _otherProfileSub?.cancel();
+    _stopRinging();
+    if (_signalChannel != null) {
+      _supabase.removeChannel(_signalChannel!);
+    }
+    _localStream?.getTracks().forEach((t) => t.stop());
+    _localStream?.dispose();
+    _peerConnection?.close();
+    _localRenderer.dispose();
+    _remoteRenderer.dispose();
     if (!_minimizing) {
       CallSecurity.setSecure(false);
     }
@@ -440,6 +703,7 @@ class _CallScreenState extends State<CallScreen> {
 
             if (liveStatus == 'accepted') {
               _startTimer();
+              _startWebRTC();
             } else if (liveStatus == 'ended' ||
                 liveStatus == 'declined' ||
                 liveStatus == 'missed') {
@@ -457,26 +721,56 @@ class _CallScreenState extends State<CallScreen> {
                 ? 'Incoming Video Call...'
                 : 'Incoming Audio Call...';
           } else {
-            subtitle = 'Ringing...';
+            subtitle = _otherIsOnline ? 'Ringing...' : 'Calling...';
           }
+
+          final bool showMainLocal =
+              _isVideo &&
+              _renderersReady &&
+              _localStream != null &&
+              (_swapLocalMain || !_hasRemoteVideo);
+          final bool showMainRemote =
+              _isVideo && _renderersReady && _hasRemoteVideo && !_swapLocalMain;
 
           return Stack(
             fit: StackFit.expand,
             children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 350),
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(
-                    center: const Alignment(0, -0.35),
-                    radius: 1.15,
-                    colors: [
-                      (_isVideo ? Colors.deepPurpleAccent : FluxTheme.accent)
-                          .withValues(alpha: 0.42),
-                      const Color(0xFF0C0C12),
-                    ],
-                  ),
-                ),
+              // Main Video or Ambient Gradient
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 300),
+                child: showMainRemote
+                    ? RTCVideoView(
+                        _remoteRenderer,
+                        key: const ValueKey('main_remote'),
+                        objectFit:
+                            RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                      )
+                    : showMainLocal
+                    ? RTCVideoView(
+                        _localRenderer,
+                        key: const ValueKey('main_local'),
+                        mirror: _isFrontCamera,
+                        objectFit:
+                            RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                      )
+                    : Container(
+                        key: const ValueKey('main_bg'),
+                        decoration: BoxDecoration(
+                          gradient: RadialGradient(
+                            center: const Alignment(0, -0.35),
+                            radius: 1.15,
+                            colors: [
+                              (_isVideo
+                                      ? Colors.deepPurpleAccent
+                                      : FluxTheme.accent)
+                                  .withValues(alpha: 0.42),
+                              const Color(0xFF0C0C12),
+                            ],
+                          ),
+                        ),
+                      ),
               ),
+
               SafeArea(
                 child: Column(
                   children: [
@@ -525,22 +819,7 @@ class _CallScreenState extends State<CallScreen> {
                                 Icons.flip_camera_ios_rounded,
                                 color: Colors.white,
                               ),
-                              onPressed: () {
-                                setState(
-                                  () => _isFrontCamera = !_isFrontCamera,
-                                );
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      _isFrontCamera
-                                          ? 'Switched to Front Camera (HD)'
-                                          : 'Switched to Back Camera (HD)',
-                                    ),
-                                    duration: const Duration(milliseconds: 900),
-                                    behavior: SnackBarBehavior.floating,
-                                  ),
-                                );
-                              },
+                              onPressed: _flipCamera,
                             ),
                           IconButton(
                             tooltip: 'Add Member',
@@ -553,36 +832,40 @@ class _CallScreenState extends State<CallScreen> {
                         ],
                       ),
                     ),
-                    const Spacer(),
-                    CircleAvatar(
-                      radius: 56,
-                      backgroundColor: FluxTheme.accent,
-                      backgroundImage: hasAvatar
-                          ? NetworkImage(widget.otherAvatarUrl!)
-                          : null,
-                      child: !hasAvatar
-                          ? Text(
-                              widget.otherUsername.isNotEmpty
-                                  ? widget.otherUsername[0].toUpperCase()
-                                  : '?',
-                              style: const TextStyle(
-                                fontSize: 42,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                              ),
-                            )
-                          : null,
-                    ),
-                    const SizedBox(height: 18),
+                    if (!showMainRemote && !showMainLocal) ...[
+                      const Spacer(),
+                      CircleAvatar(
+                        radius: 56,
+                        backgroundColor: FluxTheme.accent,
+                        backgroundImage: hasAvatar
+                            ? NetworkImage(widget.otherAvatarUrl!)
+                            : null,
+                        child: !hasAvatar
+                            ? Text(
+                                widget.otherUsername.isNotEmpty
+                                    ? widget.otherUsername[0].toUpperCase()
+                                    : '?',
+                                style: const TextStyle(
+                                  fontSize: 42,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : null,
+                      ),
+                      const SizedBox(height: 18),
+                    ] else
+                      const SizedBox(height: 12),
                     Text(
                       widget.otherUsername,
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 25,
+                        fontSize: 24,
                         fontWeight: FontWeight.w700,
+                        shadows: [Shadow(color: Colors.black54, blurRadius: 8)],
                       ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Text(
                       subtitle,
                       style: TextStyle(
@@ -590,6 +873,9 @@ class _CallScreenState extends State<CallScreen> {
                             ? Colors.greenAccent.shade400
                             : Colors.white70,
                         fontSize: 15,
+                        shadows: const [
+                          Shadow(color: Colors.black54, blurRadius: 6),
+                        ],
                       ),
                     ),
                     if (_addedMembers.isNotEmpty)
@@ -604,43 +890,61 @@ class _CallScreenState extends State<CallScreen> {
                         ),
                       ),
                     const Spacer(flex: 2),
-                    if (_isVideo)
+                    if (_isVideo && _renderersReady)
                       Align(
                         alignment: Alignment.centerRight,
-                        child: Container(
-                          margin: const EdgeInsets.only(right: 20, bottom: 16),
-                          width: 96,
-                          height: 132,
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.25),
+                        child: GestureDetector(
+                          onTap: () {
+                            if (_hasRemoteVideo) {
+                              setState(() => _swapLocalMain = !_swapLocalMain);
+                            }
+                          },
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 260),
+                            curve: Curves.easeOutCubic,
+                            margin: const EdgeInsets.only(
+                              right: 18,
+                              bottom: 16,
                             ),
-                          ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                _isCameraOn
-                                    ? (_isFrontCamera
-                                          ? Icons.face_rounded
-                                          : Icons.camera_rear_rounded)
-                                    : Icons.videocam_off_rounded,
-                                color: Colors.white70,
-                                size: 30,
+                            width: 102,
+                            height: 142,
+                            decoration: BoxDecoration(
+                              color: Colors.black54,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.35),
+                                width: 1.5,
                               ),
-                              const SizedBox(height: 6),
-                              Text(
-                                _isCameraOn
-                                    ? (_isFrontCamera ? 'Front HD' : 'Back HD')
-                                    : 'Cam Off',
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 11,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.45),
+                                  blurRadius: 12,
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(16.5),
+                              child: (_swapLocalMain && _hasRemoteVideo)
+                                  ? RTCVideoView(
+                                      _remoteRenderer,
+                                      objectFit: RTCVideoViewObjectFit
+                                          .RTCVideoViewObjectFitCover,
+                                    )
+                                  : (_localStream != null && _isCameraOn)
+                                  ? RTCVideoView(
+                                      _localRenderer,
+                                      mirror: _isFrontCamera,
+                                      objectFit: RTCVideoViewObjectFit
+                                          .RTCVideoViewObjectFitCover,
+                                    )
+                                  : const Center(
+                                      child: Icon(
+                                        Icons.videocam_off_rounded,
+                                        color: Colors.white70,
+                                        size: 28,
+                                      ),
+                                    ),
+                            ),
                           ),
                         ),
                       ),
@@ -656,10 +960,10 @@ class _CallScreenState extends State<CallScreen> {
                               vertical: 14,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.10),
+                              color: Colors.white.withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(32),
                               border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.14),
+                                color: Colors.white.withValues(alpha: 0.16),
                               ),
                             ),
                             child: (widget.isIncoming && _status == 'ringing')
@@ -711,9 +1015,7 @@ class _CallScreenState extends State<CallScreen> {
                                             ? Colors.black
                                             : Colors.white,
                                         label: _isMuted ? 'Unmute' : 'Mute',
-                                        onTap: () => setState(
-                                          () => _isMuted = !_isMuted,
-                                        ),
+                                        onTap: _toggleMute,
                                       ),
                                       _circleBtn(
                                         icon: _isSpeaker
@@ -726,9 +1028,7 @@ class _CallScreenState extends State<CallScreen> {
                                             ? Colors.black
                                             : Colors.white,
                                         label: 'Speaker',
-                                        onTap: () => setState(
-                                          () => _isSpeaker = !_isSpeaker,
-                                        ),
+                                        onTap: _toggleSpeaker,
                                       ),
                                       _circleBtn(
                                         icon: Icons.call_end_rounded,

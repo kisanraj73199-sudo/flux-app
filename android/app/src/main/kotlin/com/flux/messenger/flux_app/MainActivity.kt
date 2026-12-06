@@ -3,6 +3,8 @@ package com.flux.messenger.flux_app
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
@@ -22,6 +24,8 @@ class MainActivity : FlutterActivity() {
     private val updaterChannel = "flux/updater"
     private val feedbackChannel = "flux/feedback"
     private var toneGenerator: ToneGenerator? = null
+    private var ringbackGenerator: ToneGenerator? = null
+    private var activeRingtone: Ringtone? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -97,9 +101,45 @@ class MainActivity : FlutterActivity() {
                         triggerVibration(duration)
                         result.success(null)
                     }
+                    "startRingtone" -> {
+                        stopAllRinging()
+                        try {
+                            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                            activeRingtone = RingtoneManager.getRingtone(applicationContext, uri)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                activeRingtone?.isLooping = true
+                            }
+                            activeRingtone?.play()
+                        } catch (_: Exception) {}
+                        result.success(null)
+                    }
+                    "startRingback" -> {
+                        stopAllRinging()
+                        try {
+                            ringbackGenerator = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
+                            ringbackGenerator?.startTone(ToneGenerator.TONE_SUP_RINGTONE)
+                        } catch (_: Exception) {}
+                        result.success(null)
+                    }
+                    "stopRingtone" -> {
+                        stopAllRinging()
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun stopAllRinging() {
+        try {
+            activeRingtone?.stop()
+            activeRingtone = null
+        } catch (_: Exception) {}
+        try {
+            ringbackGenerator?.stopTone()
+            ringbackGenerator?.release()
+            ringbackGenerator = null
+        } catch (_: Exception) {}
     }
 
     private fun triggerVibration(durationMs: Long) {
@@ -142,6 +182,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopAllRinging()
         toneGenerator?.release()
         toneGenerator = null
         super.onDestroy()

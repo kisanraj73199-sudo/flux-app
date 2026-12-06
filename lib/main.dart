@@ -97,6 +97,10 @@ class _FluxHomeShellState extends State<FluxHomeShell>
   final ValueNotifier<bool> _showHeaderSearch = ValueNotifier<bool>(false);
 
   StreamSubscription? _chatsSub;
+  StreamSubscription? _unreadChatsSub;
+  StreamSubscription? _unreadGroupsSub;
+  int _totalUnreadChats = 0;
+  int _totalUnreadGroups = 0;
   List _chats = [];
   bool _loadingChats = true;
   RealtimeChannel? _incomingCallChannel;
@@ -146,6 +150,38 @@ class _FluxHomeShellState extends State<FluxHomeShell>
             }
           },
         );
+
+    final myId = _supabase.auth.currentUser?.id;
+    if (myId != null) {
+      _unreadChatsSub = _supabase
+          .from('messages')
+          .stream(primaryKey: ['id'])
+          .eq('is_read', false)
+          .listen((rows) {
+            if (!mounted) return;
+            final count = rows.where((m) {
+              return m['sender_id'] != myId && m['is_deleted'] != true;
+            }).length;
+            setState(() => _totalUnreadChats = count);
+          }, onError: (_) {});
+
+      _unreadGroupsSub = _supabase
+          .from('group_messages')
+          .stream(primaryKey: ['id'])
+          .listen((rows) {
+            if (!mounted) return;
+            final count = rows.where((m) {
+              if (m['sender_id'] == myId || m['is_deleted'] == true) {
+                return false;
+              }
+              final readBy = ((m['read_by'] as List?) ?? [])
+                  .map((e) => e.toString())
+                  .toList();
+              return !readBy.contains(myId);
+            }).length;
+            setState(() => _totalUnreadGroups = count);
+          }, onError: (_) {});
+    }
 
     _setOnlineStatus(true);
     _chatScrollCtrl.addListener(_onChatScroll);
@@ -208,6 +244,8 @@ class _FluxHomeShellState extends State<FluxHomeShell>
   @override
   void dispose() {
     _chatsSub?.cancel();
+    _unreadChatsSub?.cancel();
+    _unreadGroupsSub?.cancel();
     if (_incomingCallChannel != null) {
       _supabase.removeChannel(_incomingCallChannel!);
     }
@@ -1510,6 +1548,9 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                         Row(
                           children: List.generate(_icons.length, (index) {
                             final active = _currentIndex == index;
+                            final int badgeCount = index == 0
+                                ? _totalUnreadChats
+                                : (index == 1 ? _totalUnreadGroups : 0);
                             return Expanded(
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
@@ -1520,20 +1561,63 @@ class _FluxHomeShellState extends State<FluxHomeShell>
                                   }
                                 },
                                 child: Center(
-                                  child: AnimatedScale(
-                                    duration: const Duration(milliseconds: 260),
-                                    scale: active ? 1.12 : 1.0,
-                                    child: Icon(
-                                      _icons[index],
-                                      color: active
-                                          ? (isDark
-                                                ? FluxTheme.accentGlow
-                                                : FluxTheme.accent)
-                                          : (isDark
-                                                ? Colors.white60
-                                                : Colors.black54),
-                                      size: 24,
-                                    ),
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      AnimatedScale(
+                                        duration: const Duration(
+                                          milliseconds: 260,
+                                        ),
+                                        scale: active ? 1.12 : 1.0,
+                                        child: Icon(
+                                          _icons[index],
+                                          color: active
+                                              ? (isDark
+                                                    ? FluxTheme.accentGlow
+                                                    : FluxTheme.accent)
+                                              : (isDark
+                                                    ? Colors.white60
+                                                    : Colors.black54),
+                                          size: 24,
+                                        ),
+                                      ),
+                                      if (badgeCount > 0)
+                                        Positioned(
+                                          top: -6,
+                                          right: -10,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 5,
+                                              vertical: 1.5,
+                                            ),
+                                            constraints: const BoxConstraints(
+                                              minWidth: 17,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: FluxTheme.accent,
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              border: Border.all(
+                                                color: isDark
+                                                    ? Colors.black
+                                                    : Colors.white,
+                                                width: 1.5,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              badgeCount > 99
+                                                  ? '99+'
+                                                  : '$badgeCount',
+                                              textAlign: TextAlign.center,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                 ),
                               ),

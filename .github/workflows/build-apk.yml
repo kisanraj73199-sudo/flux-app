@@ -73,12 +73,13 @@ jobs:
             "version": "1.0.${{ github.run_number }}",
             "apk_url": "https://github.com/${{ github.repository }}/releases/latest/download/flux.apk",
             "changelog": [
-              "Keyboard back karne par loading circle & DP bug fixed",
-              "Chat Date Separators (Today, Yesterday, Date pills)",
-              "Big Animated Single Emoji (WhatsApp-style, no bubble)",
-              "1-on-1 mein both-side Delete & Group mein Delete for Everyone/Me",
-              "Real Vibration & Conversation Tones fix"
-            ]
+            "Real WebRTC HD Audio & Video Calls with PiP screen swap",
+           "Live Ringtone, Ringback tone & Calling/Ringing status",
+           "Slim rounded WhatsApp-style bubbles & instant message delivery",
+           "Group Chat user DPs, colorful names & long-press controls (Pin, Mute, Exit)",
+           "Unread message badges on Bottom Dock & Recent Groups on top",
+           "Dock switch vibration & smooth navigation fixes"
+           ]
           }
           with open("version.json", "w") as f:
             json.dump(data, f, indent=2)
