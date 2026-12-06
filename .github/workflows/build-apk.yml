@@ -50,10 +50,10 @@ jobs:
       - name: Generate version.json (Only on main)
         if: github.ref == 'refs/heads/main'
         run: |
-          VERSION="1.0.${{ github.run_number }}"
-          cat <<EOF > version.json
-          {
-            "version": "$VERSION",
+          python3 -c '
+          import json
+          data = {
+            "version": "1.0.${{ github.run_number }}",
             "apk_url": "https://github.com/${{ github.repository }}/releases/latest/download/flux.apk",
             "changelog": [
               "Keyboard back karne par loading circle & DP bug fixed",
@@ -63,7 +63,9 @@ jobs:
               "Real Vibration & Conversation Tones fix"
             ]
           }
-          EOFy }}/releases/download/latest/flux.apk\"}" > version.json
+          with open("version.json", "w") as f:
+            json.dump(data, f, indent=2)
+          '
 
       - name: Publish Release (Only on main)
         if: github.ref == 'refs/heads/main'
