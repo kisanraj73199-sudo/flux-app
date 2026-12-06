@@ -8,7 +8,10 @@ import 'package:flutter/services.dart';
 import '../theme/flux_theme.dart';
 
 class UpdateService {
-  static const String currentVersion = '1.0.12';
+  static const String currentVersion = String.fromEnvironment(
+    'APP_VERSION',
+    defaultValue: '1.0.21',
+  );
   static const String _versionUrl =
       'https://github.com/kisanraj73199-sudo/flux-app/releases/latest/download/version.json';
   static const MethodChannel _channel = MethodChannel('flux/updater');
@@ -175,37 +178,7 @@ class UpdateService {
         await _channel.invokeMethod<bool>('canInstallPackages') ?? false;
 
     if (!canInstall) {
-      if (!context.mounted) return;
-      final allow = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(22),
-          ),
-          title: const Text('Permission Required'),
-          content: const Text(
-            'Direct app update karne ke liye "Allow from this source" on karein, phir wapas aakar Update Now par tap karein.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: FluxTheme.accent,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Allow Permission'),
-            ),
-          ],
-        ),
-      );
-
-      if (allow == true) {
-        await _channel.invokeMethod('openInstallSettings');
-      }
+      await _channel.invokeMethod('openInstallSettings');
       return;
     }
 

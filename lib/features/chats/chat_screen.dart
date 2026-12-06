@@ -13,6 +13,7 @@ import '../../shared/widgets/animated_emoji_message.dart';
 import '../../shared/widgets/chat_date_chip.dart';
 import '../../shared/widgets/flux_avatar.dart';
 import '../../shared/widgets/full_screen_image_viewer.dart';
+import '../../shared/widgets/whatsapp_bubble.dart';
 import '../calls/call_screen.dart';
 import 'user_info_screen.dart';
 import 'widgets/flux_attachment_sheet.dart';
@@ -37,6 +38,7 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final _msgCtrl = TextEditingController();
   final _searchCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
   final _focusNode = FocusNode();
   final _picker = ImagePicker();
   final _supabase = Supabase.instance.client;
@@ -112,19 +114,26 @@ class _ChatScreenState extends State<ChatScreen> {
         .stream(primaryKey: ['id'])
         .eq('chat_id', widget.chatId)
         .order('created_at', ascending: false)
-        .listen((data) {
-          FluxCache.messagesByChat[widget.chatId] = data;
-          if (!mounted) return;
-          setState(() {
-            _messages = List.from(data);
-            _loadingMessages = false;
-          });
-          final myId = _supabase.auth.currentUser?.id;
-          final hasUnread = data.any(
-            (m) => m['sender_id'] != myId && m['is_read'] == false,
-          );
-          if (hasUnread) _markMessagesAsRead();
-        });
+        .listen(
+          (data) {
+            FluxCache.messagesByChat[widget.chatId] = data;
+            if (!mounted) return;
+            setState(() {
+              _messages = List.from(data);
+              _loadingMessages = false;
+            });
+            final myId = _supabase.auth.currentUser?.id;
+            final hasUnread = data.any(
+              (m) => m['sender_id'] != myId && m['is_read'] == false,
+            );
+            if (hasUnread) _markMessagesAsRead();
+          },
+          onError: (_) {
+            if (mounted && _loadingMessages) {
+              setState(() => _loadingMessages = false);
+            }
+          },
+        );
 
     _profileSub = _supabase
         .from('profiles')
@@ -138,7 +147,7 @@ class _ChatScreenState extends State<ChatScreen> {
             _otherProfile = p;
             _otherIsOnline = p['is_online'] == true;
           });
-        });
+        }, onError: (_) {});
 
     _chatSub = _supabase
         .from('chats')
@@ -153,7 +162,7 @@ class _ChatScreenState extends State<ChatScreen> {
             _mutedBy = (chatRow['muted_by'] as List?) ?? [];
             _blockedBy = (chatRow['blocked_by'] as List?) ?? [];
           });
-        });
+        }, onError: (_) {});
 
     _setupTypingChannel();
     _markMessagesAsRead();
@@ -163,6 +172,25 @@ class _ChatScreenState extends State<ChatScreen> {
       const Duration(seconds: 5),
       (_) => _cleanupExpiredMessages(),
     );
+  }
+
+  void _scrollToBottom() {
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _startReply(String content) {
+    setState(() {
+      _editingMessageId = null;
+      _replyToText = content;
+      _showEmojiBar = false;
+    });
+    _focusNode.requestFocus();
   }
 
   Future<void> _cleanupExpiredMessages() async {
@@ -271,8 +299,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final myId = _supabase.auth.currentUser!.id;
     _msgCtrl.clear();
+    _focusNode.unfocus();
+    if (_showEmojiBar) setState(() => _showEmojiBar = false);
     AppPrefs.triggerMessageFeedback();
     _onTextChanged('');
+    _scrollToBottom();
 
     if (_editingMessageId != null) {
       final editId = _editingMessageId!;
@@ -310,6 +341,8 @@ class _ChatScreenState extends State<ChatScreen> {
           'last_message_at': DateTime.now().toUtc().toIso8601String(),
         })
         .eq('id', widget.chatId);
+
+    _scrollToBottom();
   }
 
   void _showDisappearingSheet() {
@@ -878,6 +911,8 @@ class _ChatScreenState extends State<ChatScreen> {
             'last_message_at': DateTime.now().toUtc().toIso8601String(),
           })
           .eq('id', widget.chatId);
+
+      _scrollToBottom();
     } catch (_) {
       _showSnack('Photo upload failed. Please try again.');
     } finally {
@@ -1217,10 +1252,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                 label: 'Reply',
                                 onTap: () {
                                   Navigator.pop(ctx);
-                                  setState(() {
-                                    _editingMessageId = null;
-                                    _replyToText = content;
-                                  });
+                                  _startReply(content);
                                 },
                               ),
                               if (!hasImage)
@@ -1268,6 +1300,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                       _msgCtrl.text = content;
                                       _hasText = content.trim().isNotEmpty;
                                     });
+                                    _focusNode.requestFocus();
                                   },
                                 ),
                               ],
@@ -1362,6 +1395,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _supabase.removeChannel(_typingChannel);
     _msgCtrl.dispose();
     _searchCtrl.dispose();
+    _scrollCtrl.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -1423,937 +1457,951 @@ class _ChatScreenState extends State<ChatScreen> {
         ? pinnedMsgs[_pinnedIndex % pinnedMsgs.length] as Map
         : null;
 
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: (isDark ? Colors.black : Colors.white).withValues(
-          alpha: 0.65,
-        ),
-        elevation: 0,
-        titleSpacing: 0,
-        title: _isSearching
-            ? TextField(
-                controller: _searchCtrl,
-                autofocus: true,
-                onChanged: (v) => setState(() => _searchQuery = v.trim()),
-                decoration: const InputDecoration(
-                  hintText: 'Search messages...',
-                  border: InputBorder.none,
-                ),
-              )
-            : GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () async {
-                  final res = await Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => UserInfoScreen(
-                        chatId: widget.chatId,
-                        otherUserId: widget.otherUserId,
-                        otherUsername: liveName,
-                      ),
-                    ),
-                  );
-                  if (res == 'open_search' && mounted) {
-                    setState(() => _isSearching = true);
-                  }
-                },
-                child: Row(
-                  children: [
-                    Stack(
-                      children: [
-                        FluxAvatar(
-                          avatarUrl: avatarUrl,
-                          name: liveName,
-                          radius: 18,
+    return PopScope(
+      canPop: !_showEmojiBar && !_isSearching,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_showEmojiBar) {
+          setState(() => _showEmojiBar = false);
+        } else if (_isSearching) {
+          setState(() {
+            _isSearching = false;
+            _searchQuery = '';
+            _searchCtrl.clear();
+          });
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: (isDark ? Colors.black : Colors.white).withValues(
+            alpha: 0.65,
+          ),
+          elevation: 0,
+          titleSpacing: 0,
+          title: _isSearching
+              ? TextField(
+                  controller: _searchCtrl,
+                  autofocus: true,
+                  onChanged: (v) => setState(() => _searchQuery = v.trim()),
+                  decoration: const InputDecoration(
+                    hintText: 'Search messages...',
+                    border: InputBorder.none,
+                  ),
+                )
+              : GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () async {
+                    final res = await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => UserInfoScreen(
+                          chatId: widget.chatId,
+                          otherUserId: widget.otherUserId,
+                          otherUsername: liveName,
                         ),
-                        if (isOnline && !anyBlocked)
-                          Positioned(
-                            right: 0,
-                            bottom: 0,
-                            child: Container(
-                              width: 11,
-                              height: 11,
-                              decoration: BoxDecoration(
-                                color: Colors.greenAccent.shade400,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: isDark ? Colors.black : Colors.white,
-                                  width: 2,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            liveName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          Text(
-                            statusText,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: statusColor,
-                            ),
-                          ),
-                        ],
                       ),
-                    ),
-                  ],
-                ),
-              ),
-        actions: _isSearching
-            ? [
-                IconButton(
-                  icon: const Icon(Icons.close_rounded),
-                  onPressed: () {
-                    setState(() {
-                      _isSearching = false;
-                      _searchQuery = '';
-                      _searchCtrl.clear();
-                    });
+                    );
+                    if (res == 'open_search' && mounted) {
+                      setState(() => _isSearching = true);
+                    }
                   },
-                ),
-              ]
-            : [
-                if (_disappearingSeconds != 0)
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 2),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: FluxTheme.accent.withValues(alpha: 0.22),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          _formatTimerShort(_disappearingSeconds),
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            color: FluxTheme.accentGlow,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                IconButton(
-                  tooltip: 'Video Call',
-                  icon: const Icon(Icons.videocam_outlined),
-                  onPressed: () => _startCallSafe(true),
-                ),
-                IconButton(
-                  tooltip: 'Audio Call',
-                  icon: const Icon(Icons.call_outlined),
-                  onPressed: () => _startCallSafe(false),
-                ),
-                IconButton(
-                  tooltip: 'More',
-                  icon: const Icon(Icons.more_vert_rounded),
-                  onPressed: _showChatTopMenu,
-                ),
-              ],
-      ),
-      body: Column(
-        children: [
-          if (pinnedMsg != null && !_isSearching)
-            GestureDetector(
-              onTap: () {
-                if (pinnedMsgs.length > 1) {
-                  setState(() {
-                    _pinnedIndex = (_pinnedIndex + 1) % pinnedMsgs.length;
-                  });
-                }
-              },
-              onHorizontalDragEnd: (_) {
-                if (pinnedMsgs.length > 1) {
-                  setState(() {
-                    _pinnedIndex = (_pinnedIndex + 1) % pinnedMsgs.length;
-                  });
-                }
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: (isDark ? Colors.white : Colors.black).withValues(
-                    alpha: isDark ? 0.08 : 0.05,
-                  ),
-                  border: Border(
-                    bottom: BorderSide(
-                      color: (isDark ? Colors.white : Colors.black).withValues(
-                        alpha: 0.08,
-                      ),
-                    ),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.push_pin_rounded,
-                      size: 16,
-                      color: FluxTheme.accentGlow,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        (pinnedMsg['content'] ?? '').toString(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 13),
-                      ),
-                    ),
-                    if (pinnedMsgs.length > 1)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Text(
-                          '${(_pinnedIndex % pinnedMsgs.length) + 1}/${pinnedMsgs.length}',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: FluxTheme.accentGlow,
-                          ),
-                        ),
-                      ),
-                    GestureDetector(
-                      onTap: () => _togglePin(pinnedMsg['id'].toString(), true),
-                      child: const Icon(
-                        Icons.close_rounded,
-                        size: 17,
-                        color: Colors.grey,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-          Expanded(
-            child: _loadingMessages
-                ? const Center(child: CircularProgressIndicator())
-                : messages.isEmpty
-                ? Center(
-                    child: Text(
-                      _searchQuery.isNotEmpty
-                          ? 'No matching messages'
-                          : 'Say hi to @$liveName',
-                      style: TextStyle(
-                        color: isDark ? Colors.white54 : Colors.black45,
-                      ),
-                    ),
-                  )
-                : ListView.builder(
-                    reverse: true,
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    itemCount: messages.length,
-                    itemBuilder: (context, index) {
-                      final msg = messages[index] as Map;
-                      final currentDt =
-                          DateTime.tryParse(
-                            (msg['created_at'] ?? '').toString(),
-                          ) ??
-                          DateTime.now();
-
-                      bool showDateChip = index == messages.length - 1;
-                      if (!showDateChip) {
-                        final olderMsg = messages[index + 1] as Map;
-                        final olderDt =
-                            DateTime.tryParse(
-                              (olderMsg['created_at'] ?? '').toString(),
-                            ) ??
-                            currentDt;
-                        showDateChip = !ChatDateChip.isSameDay(
-                          currentDt,
-                          olderDt,
-                        );
-                      }
-
-                      final isMe = msg['sender_id'] == myId;
-                      final isRead = msg['is_read'] == true;
-                      final isDelivered =
-                          msg['is_delivered'] == true || _otherIsOnline;
-                      final isDeleted = msg['is_deleted'] == true;
-                      final isEdited = msg['is_edited'] == true;
-                      final isForwarded = msg['is_forwarded'] == true;
-                      final isPinned = msg['is_pinned'] == true;
-                      final hasTimer = msg['expires_at'] != null;
-                      final replyText = msg['reply_to_text']?.toString();
-                      final imageUrl = msg['image_url']?.toString();
-                      final hasImage =
-                          imageUrl != null && imageUrl.isNotEmpty && !isDeleted;
-                      final content = (msg['content'] ?? '').toString();
-                      final reaction = msg['reaction']?.toString();
-                      final timeText = _formatTime(msg['created_at']);
-
-                      final isBigEmoji =
-                          !isDeleted &&
-                          !hasImage &&
-                          replyText == null &&
-                          !isForwarded &&
-                          AnimatedEmojiMessage.isEmojiOnly(content);
-
-                      IconData tickIcon = Icons.done_rounded;
-                      Color tickColor = Colors.white70;
-                      if (isRead) {
-                        tickIcon = Icons.done_all_rounded;
-                        tickColor = Colors.cyanAccent;
-                      } else if (isDelivered) {
-                        tickIcon = Icons.done_all_rounded;
-                        tickColor = Colors.white70;
-                      }
-
-                      return Column(
+                  child: Row(
+                    children: [
+                      Stack(
                         children: [
-                          if (showDateChip) ChatDateChip(date: currentDt),
-                          Dismissible(
-                            key: ValueKey('swipe_${msg['id']}'),
-                            direction: isDeleted
-                                ? DismissDirection.none
-                                : DismissDirection.startToEnd,
-                            confirmDismiss: (_) async {
-                              setState(() {
-                                _editingMessageId = null;
-                                _replyToText = content;
-                              });
-                              return false;
-                            },
-                            background: const Align(
-                              alignment: Alignment.centerLeft,
-                              child: Padding(
-                                padding: EdgeInsets.only(left: 16),
-                                child: Icon(
-                                  Icons.reply_rounded,
-                                  color: Colors.white54,
-                                ),
-                              ),
-                            ),
-                            child: Align(
-                              alignment: isMe
-                                  ? Alignment.centerRight
-                                  : Alignment.centerLeft,
-                              child: Builder(
-                                builder: (bubbleCtx) => GestureDetector(
-                                  onLongPress: () =>
-                                      _showFloatingMenu(bubbleCtx, msg, isMe),
-                                  onSecondaryTap: () =>
-                                      _showFloatingMenu(bubbleCtx, msg, isMe),
-                                  onDoubleTap: () {
-                                    if (isDeleted) return;
-                                    final quick = AppPrefs.doubleTapEmoji.value;
-                                    _setReaction(
-                                      msg['id'].toString(),
-                                      reaction == quick ? null : quick,
-                                    );
-                                  },
-                                  child: Stack(
-                                    clipBehavior: Clip.none,
-                                    children: [
-                                      if (isBigEmoji)
-                                        Padding(
-                                          padding: EdgeInsets.only(
-                                            top: 4,
-                                            bottom: reaction != null ? 18 : 6,
-                                          ),
-                                          child: AnimatedEmojiMessage(
-                                            text: content,
-                                            timeText: timeText,
-                                            isMe: isMe,
-                                          ),
-                                        )
-                                      else
-                                        Container(
-                                          margin: EdgeInsets.only(
-                                            top: 4,
-                                            bottom: reaction != null ? 16 : 4,
-                                          ),
-                                          padding: hasImage
-                                              ? const EdgeInsets.all(6)
-                                              : const EdgeInsets.fromLTRB(
-                                                  14,
-                                                  9,
-                                                  12,
-                                                  7,
-                                                ),
-                                          constraints: BoxConstraints(
-                                            maxWidth:
-                                                MediaQuery.of(context)
-                                                    .size
-                                                    .width *
-                                                0.76,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: isMe
-                                                ? FluxTheme.accent
-                                                : (isDark
-                                                      ? Colors.white.withValues(
-                                                          alpha: 0.10,
-                                                        )
-                                                      : Colors.black.withValues(
-                                                          alpha: 0.07,
-                                                        )),
-                                            borderRadius: BorderRadius.only(
-                                              topLeft: const Radius.circular(
-                                                18,
-                                              ),
-                                              topRight: const Radius.circular(
-                                                18,
-                                              ),
-                                              bottomLeft: Radius.circular(
-                                                isMe ? 18 : 4,
-                                              ),
-                                              bottomRight: Radius.circular(
-                                                isMe ? 4 : 18,
-                                              ),
-                                            ),
-                                          ),
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.end,
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              if (isForwarded && !isDeleted)
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                        bottom: 4,
-                                                        right: 4,
-                                                      ),
-                                                  child: Row(
-                                                    mainAxisSize:
-                                                        MainAxisSize.min,
-                                                    children: [
-                                                      Icon(
-                                                        Icons.forward_rounded,
-                                                        size: 13,
-                                                        color: isMe
-                                                            ? Colors.white70
-                                                            : Colors.grey,
-                                                      ),
-                                                      const SizedBox(width: 4),
-                                                      Text(
-                                                        'Forwarded',
-                                                        style: TextStyle(
-                                                          fontSize: 11,
-                                                          fontStyle:
-                                                              FontStyle.italic,
-                                                          color: isMe
-                                                              ? Colors.white70
-                                                              : Colors.grey,
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              if (replyText != null &&
-                                                  !isDeleted)
-                                                Container(
-                                                  margin: const EdgeInsets.only(
-                                                    bottom: 6,
-                                                  ),
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        horizontal: 8,
-                                                        vertical: 4,
-                                                      ),
-                                                  decoration: BoxDecoration(
-                                                    color: Colors.black
-                                                        .withValues(
-                                                          alpha: 0.20,
-                                                        ),
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          8,
-                                                        ),
-                                                    border: const Border(
-                                                      left: BorderSide(
-                                                        color:
-                                                            Colors.cyanAccent,
-                                                        width: 3,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                  child: Text(
-                                                    replyText,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      fontSize: 12,
-                                                      color: Colors.white70,
-                                                    ),
-                                                  ),
-                                                ),
-                                              if (hasImage)
-                                                GestureDetector(
-                                                  onTap: () => Navigator.push(
-                                                    context,
-                                                    MaterialPageRoute(
-                                                      builder: (_) =>
-                                                          FullScreenImageViewer(
-                                                            imageUrl: imageUrl,
-                                                            title: isMe
-                                                                ? 'You'
-                                                                : liveName,
-                                                          ),
-                                                    ),
-                                                  ),
-                                                  child: ClipRRect(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          13,
-                                                        ),
-                                                    child: Image.network(
-                                                      imageUrl,
-                                                      width: 230,
-                                                      height: 230,
-                                                      fit: BoxFit.cover,
-                                                      gaplessPlayback: true,
-                                                    ),
-                                                  ),
-                                                ),
-                                              if (!hasImage ||
-                                                  content != '📷 Photo')
-                                                Padding(
-                                                  padding: hasImage
-                                                      ? const EdgeInsets.fromLTRB(
-                                                          6,
-                                                          6,
-                                                          6,
-                                                          0,
-                                                        )
-                                                      : EdgeInsets.zero,
-                                                  child: Text(
-                                                    content,
-                                                    style: TextStyle(
-                                                      fontStyle: isDeleted
-                                                          ? FontStyle.italic
-                                                          : FontStyle.normal,
-                                                      color: isDeleted
-                                                          ? (isMe
-                                                                ? Colors.white60
-                                                                : Colors.grey)
-                                                          : (isMe
-                                                                ? Colors.white
-                                                                : (isDark
-                                                                      ? Colors
-                                                                            .white
-                                                                      : Colors
-                                                                            .black87)),
-                                                      fontSize:
-                                                          AppPrefs.chatFontSize,
-                                                    ),
-                                                  ),
-                                                ),
-                                              const SizedBox(height: 4),
-                                              Padding(
-                                                padding: hasImage
-                                                    ? const EdgeInsets.only(
-                                                        right: 4,
-                                                      )
-                                                    : EdgeInsets.zero,
-                                                child: Row(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    if (hasTimer && !isDeleted)
-                                                      Padding(
-                                                        padding:
-                                                            const EdgeInsets.only(
-                                                              right: 4,
-                                                            ),
-                                                        child: Icon(
-                                                          Icons.timer_outlined,
-                                                          size: 11,
-                                                          color: isMe
-                                                              ? Colors.white70
-                                                              : Colors.grey,
-                                                        ),
-                                                      ),
-                                                    if (isPinned && !isDeleted)
-                                                      Padding(
-                                                        padding:
-                                                            const EdgeInsets.only(
-                                                              right: 4,
-                                                            ),
-                                                        child: Icon(
-                                                          Icons
-                                                              .push_pin_rounded,
-                                                          size: 11,
-                                                          color: isMe
-                                                              ? Colors.white70
-                                                              : Colors.grey,
-                                                        ),
-                                                      ),
-                                                    if (isEdited && !isDeleted)
-                                                      Padding(
-                                                        padding:
-                                                            const EdgeInsets.only(
-                                                              right: 4,
-                                                            ),
-                                                        child: Text(
-                                                          'edited',
-                                                          style: TextStyle(
-                                                            fontSize: 10,
-                                                            fontStyle: FontStyle
-                                                                .italic,
-                                                            color: isMe
-                                                                ? Colors.white60
-                                                                : Colors.grey,
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    Text(
-                                                      timeText,
-                                                      style: TextStyle(
-                                                        fontSize: 10.5,
-                                                        color: isMe
-                                                            ? Colors.white70
-                                                            : (isDark
-                                                                  ? Colors
-                                                                        .white54
-                                                                  : Colors
-                                                                        .black45),
-                                                      ),
-                                                    ),
-                                                    if (isMe && !isDeleted) ...[
-                                                      const SizedBox(width: 4),
-                                                      Icon(
-                                                        tickIcon,
-                                                        size: 14,
-                                                        color: tickColor,
-                                                      ),
-                                                    ],
-                                                  ],
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      if (reaction != null && !isDeleted)
-                                        Positioned(
-                                          bottom: 2,
-                                          right: isMe ? 8 : null,
-                                          left: isMe ? null : 8,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: isDark
-                                                  ? const Color(0xFF23232D)
-                                                  : Colors.white,
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                              boxShadow: [
-                                                BoxShadow(
-                                                  color: Colors.black
-                                                      .withValues(alpha: 0.2),
-                                                  blurRadius: 4,
-                                                ),
-                                              ],
-                                            ),
-                                            child: Text(
-                                              reaction,
-                                              style: const TextStyle(
-                                                fontSize: 13,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
+                          FluxAvatar(
+                            avatarUrl: avatarUrl,
+                            name: liveName,
+                            radius: 18,
+                          ),
+                          if (isOnline && !anyBlocked)
+                            Positioned(
+                              right: 0,
+                              bottom: 0,
+                              child: Container(
+                                width: 11,
+                                height: 11,
+                                decoration: BoxDecoration(
+                                  color: Colors.greenAccent.shade400,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: isDark ? Colors.black : Colors.white,
+                                    width: 2,
                                   ),
                                 ),
                               ),
                             ),
-                          ),
                         ],
-                      );
-                    },
-                  ),
-          ),
-
-          if (anyBlocked)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
-              color: (isDark ? Colors.black : Colors.white).withValues(
-                alpha: 0.7,
-              ),
-              child: SafeArea(
-                top: false,
-                child: iBlocked
-                    ? Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            'You blocked @$liveName',
-                            style: TextStyle(
-                              color: isDark ? Colors.white70 : Colors.black54,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          TextButton(
-                            onPressed: _toggleBlock,
-                            child: const Text(
-                              'Unblock',
-                              style: TextStyle(
-                                color: FluxTheme.accentGlow,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              liveName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 16,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
+                            Text(
+                              statusText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: statusColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+          actions: _isSearching
+              ? [
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () {
+                      setState(() {
+                        _isSearching = false;
+                        _searchQuery = '';
+                        _searchCtrl.clear();
+                      });
+                    },
+                  ),
+                ]
+              : [
+                  if (_disappearingSeconds != 0)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 2),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
                           ),
-                        ],
-                      )
-                    : Text(
-                        "You can't send messages to this chat.",
-                        textAlign: TextAlign.center,
+                          decoration: BoxDecoration(
+                            color: FluxTheme.accent.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            _formatTimerShort(_disappearingSeconds),
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: FluxTheme.accentGlow,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: 'Video Call',
+                    icon: const Icon(Icons.videocam_outlined),
+                    onPressed: () => _startCallSafe(true),
+                  ),
+                  IconButton(
+                    tooltip: 'Audio Call',
+                    icon: const Icon(Icons.call_outlined),
+                    onPressed: () => _startCallSafe(false),
+                  ),
+                  IconButton(
+                    tooltip: 'More',
+                    icon: const Icon(Icons.more_vert_rounded),
+                    onPressed: _showChatTopMenu,
+                  ),
+                ],
+        ),
+        body: Column(
+          children: [
+            if (pinnedMsg != null && !_isSearching)
+              GestureDetector(
+                onTap: () {
+                  if (pinnedMsgs.length > 1) {
+                    setState(() {
+                      _pinnedIndex = (_pinnedIndex + 1) % pinnedMsgs.length;
+                    });
+                  }
+                },
+                onHorizontalDragEnd: (_) {
+                  if (pinnedMsgs.length > 1) {
+                    setState(() {
+                      _pinnedIndex = (_pinnedIndex + 1) % pinnedMsgs.length;
+                    });
+                  }
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: (isDark ? Colors.white : Colors.black).withValues(
+                      alpha: isDark ? 0.08 : 0.05,
+                    ),
+                    border: Border(
+                      bottom: BorderSide(
+                        color: (isDark ? Colors.white : Colors.black)
+                            .withValues(alpha: 0.08),
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.push_pin_rounded,
+                        size: 16,
+                        color: FluxTheme.accentGlow,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          (pinnedMsg['content'] ?? '').toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                      if (pinnedMsgs.length > 1)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Text(
+                            '${(_pinnedIndex % pinnedMsgs.length) + 1}/${pinnedMsgs.length}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: FluxTheme.accentGlow,
+                            ),
+                          ),
+                        ),
+                      GestureDetector(
+                        onTap: () =>
+                            _togglePin(pinnedMsg['id'].toString(), true),
+                        child: const Icon(
+                          Icons.close_rounded,
+                          size: 17,
+                          color: Colors.grey,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+            Expanded(
+              child: _loadingMessages
+                  ? const Center(child: CircularProgressIndicator())
+                  : messages.isEmpty
+                  ? Center(
+                      child: Text(
+                        _searchQuery.isNotEmpty
+                            ? 'No matching messages'
+                            : 'Say hi to @$liveName',
                         style: TextStyle(
                           color: isDark ? Colors.white54 : Colors.black45,
                         ),
                       ),
-              ),
-            )
-          else ...[
-            AnimatedSize(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              child: (_replyToText != null || _editingMessageId != null)
-                  ? Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
-                      ),
-                      color: (isDark ? Colors.white : Colors.black).withValues(
-                        alpha: isDark ? 0.08 : 0.05,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            _editingMessageId != null
-                                ? Icons.edit_rounded
-                                : Icons.reply_rounded,
-                            size: 18,
-                            color: FluxTheme.accentGlow,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              _editingMessageId != null
-                                  ? 'Editing message'
-                                  : _replyToText!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 13),
-                            ),
-                          ),
-                          IconButton(
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                            icon: const Icon(Icons.close_rounded, size: 18),
-                            onPressed: () => setState(() {
-                              _replyToText = null;
-                              _editingMessageId = null;
-                              _msgCtrl.clear();
-                              _hasText = false;
-                            }),
-                          ),
-                        ],
-                      ),
                     )
-                  : const SizedBox.shrink(),
-            ),
-            ClipRRect(
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-                  color: (isDark ? Colors.black : Colors.white).withValues(
-                    alpha: 0.50,
-                  ),
-                  child: SafeArea(
-                    top: false,
-                    bottom: !_showEmojiBar,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: Container(
-                            constraints: const BoxConstraints(minHeight: 48),
-                            decoration: BoxDecoration(
-                              color: (isDark ? Colors.white : Colors.black)
-                                  .withValues(alpha: isDark ? 0.09 : 0.06),
-                              borderRadius: BorderRadius.circular(26),
-                              border: Border.all(
-                                color: (isDark ? Colors.white : Colors.black)
-                                    .withValues(alpha: 0.08),
-                              ),
-                            ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                IconButton(
-                                  onPressed: () {
-                                    if (_showEmojiBar) {
-                                      setState(() => _showEmojiBar = false);
-                                      _focusNode.requestFocus();
-                                    } else {
-                                      _focusNode.unfocus();
-                                      setState(() => _showEmojiBar = true);
-                                    }
-                                  },
-                                  icon: Icon(
-                                    _showEmojiBar
-                                        ? Icons.keyboard_rounded
-                                        : Icons.emoji_emotions_outlined,
-                                    color: isDark
-                                        ? Colors.white70
-                                        : Colors.black54,
-                                  ),
-                                ),
-                                Expanded(
-                                  child: TextField(
-                                    controller: _msgCtrl,
-                                    focusNode: _focusNode,
-                                    minLines: 1,
-                                    maxLines: 5,
-                                    textAlignVertical: TextAlignVertical.center,
-                                    onTap: () {
-                                      if (_showEmojiBar) {
-                                        setState(() => _showEmojiBar = false);
-                                      }
+                  : ListView.builder(
+                      controller: _scrollCtrl,
+                      reverse: true,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 12,
+                      ),
+                      itemCount: messages.length,
+                      itemBuilder: (context, index) {
+                        final msg = messages[index] as Map;
+                        final currentDt =
+                            DateTime.tryParse(
+                              (msg['created_at'] ?? '').toString(),
+                            ) ??
+                            DateTime.now();
+
+                        bool showDateChip = index == messages.length - 1;
+                        bool showTail = true;
+                        if (!showDateChip) {
+                          final olderMsg = messages[index + 1] as Map;
+                          final olderDt =
+                              DateTime.tryParse(
+                                (olderMsg['created_at'] ?? '').toString(),
+                              ) ??
+                              currentDt;
+                          showDateChip = !ChatDateChip.isSameDay(
+                            currentDt,
+                            olderDt,
+                          );
+                          if (!showDateChip &&
+                              olderMsg['sender_id'] == msg['sender_id']) {
+                            showTail = false;
+                          }
+                        }
+
+                        final isMe = msg['sender_id'] == myId;
+                        final isRead = msg['is_read'] == true;
+                        final isDelivered =
+                            msg['is_delivered'] == true || _otherIsOnline;
+                        final isDeleted = msg['is_deleted'] == true;
+                        final isEdited = msg['is_edited'] == true;
+                        final isForwarded = msg['is_forwarded'] == true;
+                        final isPinned = msg['is_pinned'] == true;
+                        final hasTimer = msg['expires_at'] != null;
+                        final replyText = msg['reply_to_text']?.toString();
+                        final imageUrl = msg['image_url']?.toString();
+                        final hasImage =
+                            imageUrl != null &&
+                            imageUrl.isNotEmpty &&
+                            !isDeleted;
+                        final content = (msg['content'] ?? '').toString();
+                        final reaction = msg['reaction']?.toString();
+                        final timeText = _formatTime(msg['created_at']);
+
+                        final isBigEmoji =
+                            !isDeleted &&
+                            !hasImage &&
+                            replyText == null &&
+                            !isForwarded &&
+                            AnimatedEmojiMessage.isEmojiOnly(content);
+
+                        IconData tickIcon = Icons.done_rounded;
+                        Color tickColor = Colors.white70;
+                        if (isRead) {
+                          tickIcon = Icons.done_all_rounded;
+                          tickColor = Colors.cyanAccent;
+                        } else if (isDelivered) {
+                          tickIcon = Icons.done_all_rounded;
+                          tickColor = Colors.white70;
+                        }
+
+                        return Column(
+                          children: [
+                            if (showDateChip) ChatDateChip(date: currentDt),
+                            SwipeToReply(
+                              key: ValueKey('swipe_${msg['id']}'),
+                              enabled: !isDeleted,
+                              onReply: () => _startReply(content),
+                              child: Align(
+                                alignment: isMe
+                                    ? Alignment.centerRight
+                                    : Alignment.centerLeft,
+                                child: Builder(
+                                  builder: (bubbleCtx) => GestureDetector(
+                                    onLongPress: () =>
+                                        _showFloatingMenu(bubbleCtx, msg, isMe),
+                                    onSecondaryTap: () =>
+                                        _showFloatingMenu(bubbleCtx, msg, isMe),
+                                    onDoubleTap: () {
+                                      if (isDeleted) return;
+                                      final quick =
+                                          AppPrefs.doubleTapEmoji.value;
+                                      _setReaction(
+                                        msg['id'].toString(),
+                                        reaction == quick ? null : quick,
+                                      );
                                     },
-                                    onChanged: _onTextChanged,
-                                    textInputAction: AppPrefs.enterIsSend.value
-                                        ? TextInputAction.send
-                                        : TextInputAction.newline,
-                                    onSubmitted: AppPrefs.enterIsSend.value
-                                        ? (_) => _sendMessage()
-                                        : null,
-                                    decoration: InputDecoration(
-                                      hintText: _editingMessageId != null
-                                          ? 'Edit message...'
-                                          : 'Message...',
-                                      isDense: true,
-                                      border: InputBorder.none,
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                            vertical: 12,
+                                    child: Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        if (isBigEmoji)
+                                          Padding(
+                                            padding: EdgeInsets.only(
+                                              top: 4,
+                                              bottom: reaction != null ? 18 : 6,
+                                              left: 6,
+                                              right: 6,
+                                            ),
+                                            child: AnimatedEmojiMessage(
+                                              text: content,
+                                              timeText: timeText,
+                                              isMe: isMe,
+                                            ),
+                                          )
+                                        else
+                                          WhatsAppBubble(
+                                            isMe: isMe,
+                                            showTail: showTail,
+                                            color: isMe
+                                                ? FluxTheme.accent
+                                                : (isDark
+                                                      ? const Color(0xFF22242E)
+                                                      : const Color(
+                                                          0xFFE9EBF0,
+                                                        )),
+                                            margin: EdgeInsets.only(
+                                              top: showTail ? 6 : 2,
+                                              bottom: reaction != null ? 16 : 2,
+                                              left: isMe
+                                                  ? 0
+                                                  : (showTail ? 0 : 7),
+                                              right: isMe
+                                                  ? (showTail ? 0 : 7)
+                                                  : 0,
+                                            ),
+                                            padding: hasImage
+                                                ? const EdgeInsets.all(6)
+                                                : const EdgeInsets.fromLTRB(
+                                                    12,
+                                                    8,
+                                                    11,
+                                                    6,
+                                                  ),
+                                            constraints: BoxConstraints(
+                                              maxWidth:
+                                                  MediaQuery.of(context)
+                                                      .size
+                                                      .width *
+                                                  0.78,
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.end,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (isForwarded && !isDeleted)
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                          bottom: 4,
+                                                          right: 4,
+                                                        ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons.forward_rounded,
+                                                          size: 13,
+                                                          color: isMe
+                                                              ? Colors.white70
+                                                              : Colors.grey,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 4,
+                                                        ),
+                                                        Text(
+                                                          'Forwarded',
+                                                          style: TextStyle(
+                                                            fontSize: 11,
+                                                            fontStyle: FontStyle
+                                                                .italic,
+                                                            color: isMe
+                                                                ? Colors.white70
+                                                                : Colors.grey,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                if (replyText != null &&
+                                                    !isDeleted)
+                                                  Container(
+                                                    margin:
+                                                        const EdgeInsets.only(
+                                                          bottom: 6,
+                                                        ),
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 8,
+                                                          vertical: 4,
+                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.black
+                                                          .withValues(
+                                                            alpha: 0.20,
+                                                          ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            8,
+                                                          ),
+                                                      border: const Border(
+                                                        left: BorderSide(
+                                                          color:
+                                                              Colors.cyanAccent,
+                                                          width: 3,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    child: Text(
+                                                      replyText,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontSize: 12,
+                                                        color: Colors.white70,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                if (hasImage)
+                                                  GestureDetector(
+                                                    onTap: () => Navigator.push(
+                                                      context,
+                                                      MaterialPageRoute(
+                                                        builder: (_) =>
+                                                            FullScreenImageViewer(
+                                                              imageUrl:
+                                                                  imageUrl,
+                                                              title: isMe
+                                                                  ? 'You'
+                                                                  : liveName,
+                                                            ),
+                                                      ),
+                                                    ),
+                                                    child: ClipRRect(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            11,
+                                                          ),
+                                                      child: Image.network(
+                                                        imageUrl,
+                                                        width: 230,
+                                                        height: 230,
+                                                        fit: BoxFit.cover,
+                                                        gaplessPlayback: true,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                if (!hasImage ||
+                                                    content != '📷 Photo')
+                                                  Padding(
+                                                    padding: hasImage
+                                                        ? const EdgeInsets.fromLTRB(
+                                                            6,
+                                                            6,
+                                                            6,
+                                                            0,
+                                                          )
+                                                        : EdgeInsets.zero,
+                                                    child: Text(
+                                                      content,
+                                                      style: TextStyle(
+                                                        fontStyle: isDeleted
+                                                            ? FontStyle.italic
+                                                            : FontStyle.normal,
+                                                        color: isDeleted
+                                                            ? (isMe
+                                                                  ? Colors
+                                                                        .white60
+                                                                  : Colors.grey)
+                                                            : (isMe
+                                                                  ? Colors.white
+                                                                  : (isDark
+                                                                        ? Colors
+                                                                              .white
+                                                                        : Colors
+                                                                              .black87)),
+                                                        fontSize: AppPrefs
+                                                            .chatFontSize,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                const SizedBox(height: 3),
+                                                Padding(
+                                                  padding: hasImage
+                                                      ? const EdgeInsets.only(
+                                                          right: 4,
+                                                        )
+                                                      : EdgeInsets.zero,
+                                                  child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      if (hasTimer &&
+                                                          !isDeleted)
+                                                        Padding(
+                                                          padding:
+                                                              const EdgeInsets.only(
+                                                                right: 4,
+                                                              ),
+                                                          child: Icon(
+                                                            Icons
+                                                                .timer_outlined,
+                                                            size: 11,
+                                                            color: isMe
+                                                                ? Colors.white70
+                                                                : Colors.grey,
+                                                          ),
+                                                        ),
+                                                      if (isPinned &&
+                                                          !isDeleted)
+                                                        Padding(
+                                                          padding:
+                                                              const EdgeInsets.only(
+                                                                right: 4,
+                                                              ),
+                                                          child: Icon(
+                                                            Icons
+                                                                .push_pin_rounded,
+                                                            size: 11,
+                                                            color: isMe
+                                                                ? Colors.white70
+                                                                : Colors.grey,
+                                                          ),
+                                                        ),
+                                                      if (isEdited &&
+                                                          !isDeleted)
+                                                        Padding(
+                                                          padding:
+                                                              const EdgeInsets.only(
+                                                                right: 4,
+                                                              ),
+                                                          child: Text(
+                                                            'edited',
+                                                            style: TextStyle(
+                                                              fontSize: 10,
+                                                              fontStyle:
+                                                                  FontStyle
+                                                                      .italic,
+                                                              color: isMe
+                                                                  ? Colors
+                                                                        .white60
+                                                                  : Colors.grey,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      Text(
+                                                        timeText,
+                                                        style: TextStyle(
+                                                          fontSize: 10.5,
+                                                          color: isMe
+                                                              ? Colors.white70
+                                                              : (isDark
+                                                                    ? Colors
+                                                                          .white54
+                                                                    : Colors
+                                                                          .black45),
+                                                        ),
+                                                      ),
+                                                      if (isMe &&
+                                                          !isDeleted) ...[
+                                                        const SizedBox(
+                                                          width: 4,
+                                                        ),
+                                                        Icon(
+                                                          tickIcon,
+                                                          size: 14,
+                                                          color: tickColor,
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
                                           ),
+                                        if (reaction != null && !isDeleted)
+                                          Positioned(
+                                            bottom: 2,
+                                            right: isMe ? 12 : null,
+                                            left: isMe ? null : 12,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 2,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: isDark
+                                                    ? const Color(0xFF23232D)
+                                                    : Colors.white,
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: Colors.black
+                                                        .withValues(alpha: 0.2),
+                                                    blurRadius: 4,
+                                                  ),
+                                                ],
+                                              ),
+                                              child: Text(
+                                                reaction,
+                                                style: const TextStyle(
+                                                  fontSize: 13,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
                                 ),
-                                IconButton(
-                                  onPressed: _uploadingImage
-                                      ? null
-                                      : _showAttachmentSheet,
-                                  icon: _uploadingImage
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : Icon(
-                                          Icons.attach_file_rounded,
-                                          color: isDark
-                                              ? Colors.white70
-                                              : Colors.black54,
-                                        ),
-                                ),
-                              ],
+                              ),
                             ),
+                          ],
+                        );
+                      },
+                    ),
+            ),
+
+            if (anyBlocked)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+                color: (isDark ? Colors.black : Colors.white).withValues(
+                  alpha: 0.7,
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: iBlocked
+                      ? Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              'You blocked @$liveName',
+                              style: TextStyle(
+                                color: isDark ? Colors.white70 : Colors.black54,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            TextButton(
+                              onPressed: _toggleBlock,
+                              child: const Text(
+                                'Unblock',
+                                style: TextStyle(
+                                  color: FluxTheme.accentGlow,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        )
+                      : Text(
+                          "You can't send messages to this chat.",
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: isDark ? Colors.white54 : Colors.black45,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: () {
-                            if (_hasText || _editingMessageId != null) {
-                              _sendMessage();
-                            } else {
-                              _showSnack('Voice notes coming soon!');
-                            }
-                          },
-                          child: Container(
-                            width: 48,
-                            height: 48,
-                            decoration: const BoxDecoration(
-                              color: FluxTheme.accent,
-                              shape: BoxShape.circle,
+                ),
+              )
+            else ...[
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                child: (_replyToText != null || _editingMessageId != null)
+                    ? Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        color: (isDark ? Colors.white : Colors.black)
+                            .withValues(alpha: isDark ? 0.08 : 0.05),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _editingMessageId != null
+                                  ? Icons.edit_rounded
+                                  : Icons.reply_rounded,
+                              size: 18,
+                              color: FluxTheme.accentGlow,
                             ),
-                            child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 180),
-                              transitionBuilder: (child, anim) =>
-                                  ScaleTransition(scale: anim, child: child),
-                              child: Icon(
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
                                 _editingMessageId != null
-                                    ? Icons.check_rounded
-                                    : (_hasText
-                                          ? Icons.send_rounded
-                                          : Icons.mic_rounded),
-                                key: ValueKey(
-                                  _editingMessageId != null
-                                      ? 'check'
-                                      : (_hasText ? 'send' : 'mic'),
+                                    ? 'Editing message'
+                                    : _replyToText!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            ),
+                            IconButton(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () => setState(() {
+                                _replyToText = null;
+                                _editingMessageId = null;
+                                _msgCtrl.clear();
+                                _hasText = false;
+                              }),
+                            ),
+                          ],
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              ClipRRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                    color: (isDark ? Colors.black : Colors.white).withValues(
+                      alpha: 0.50,
+                    ),
+                    child: SafeArea(
+                      top: false,
+                      bottom: !_showEmojiBar,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(
+                            child: Container(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              decoration: BoxDecoration(
+                                color: (isDark ? Colors.white : Colors.black)
+                                    .withValues(alpha: isDark ? 0.09 : 0.06),
+                                borderRadius: BorderRadius.circular(26),
+                                border: Border.all(
+                                  color: (isDark ? Colors.white : Colors.black)
+                                      .withValues(alpha: 0.08),
                                 ),
-                                color: Colors.white,
-                                size: 22,
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  IconButton(
+                                    onPressed: () {
+                                      if (_showEmojiBar) {
+                                        setState(() => _showEmojiBar = false);
+                                        _focusNode.requestFocus();
+                                      } else {
+                                        _focusNode.unfocus();
+                                        setState(() => _showEmojiBar = true);
+                                      }
+                                    },
+                                    icon: Icon(
+                                      _showEmojiBar
+                                          ? Icons.keyboard_rounded
+                                          : Icons.emoji_emotions_outlined,
+                                      color: isDark
+                                          ? Colors.white70
+                                          : Colors.black54,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _msgCtrl,
+                                      focusNode: _focusNode,
+                                      minLines: 1,
+                                      maxLines: 5,
+                                      textAlignVertical:
+                                          TextAlignVertical.center,
+                                      onTap: () {
+                                        if (_showEmojiBar) {
+                                          setState(() => _showEmojiBar = false);
+                                        }
+                                      },
+                                      onChanged: _onTextChanged,
+                                      textInputAction:
+                                          AppPrefs.enterIsSend.value
+                                          ? TextInputAction.send
+                                          : TextInputAction.newline,
+                                      onSubmitted: AppPrefs.enterIsSend.value
+                                          ? (_) => _sendMessage()
+                                          : null,
+                                      decoration: InputDecoration(
+                                        hintText: _editingMessageId != null
+                                            ? 'Edit message...'
+                                            : 'Message...',
+                                        isDense: true,
+                                        border: InputBorder.none,
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                              vertical: 12,
+                                            ),
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    onPressed: _uploadingImage
+                                        ? null
+                                        : _showAttachmentSheet,
+                                    icon: _uploadingImage
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : Icon(
+                                            Icons.attach_file_rounded,
+                                            color: isDark
+                                                ? Colors.white70
+                                                : Colors.black54,
+                                          ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            onTap: () {
+                              if (_hasText || _editingMessageId != null) {
+                                _sendMessage();
+                              } else {
+                                _showSnack('Voice notes coming soon!');
+                              }
+                            },
+                            child: Container(
+                              width: 48,
+                              height: 48,
+                              decoration: const BoxDecoration(
+                                color: FluxTheme.accent,
+                                shape: BoxShape.circle,
+                              ),
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 180),
+                                transitionBuilder: (child, anim) =>
+                                    ScaleTransition(scale: anim, child: child),
+                                child: Icon(
+                                  _editingMessageId != null
+                                      ? Icons.check_rounded
+                                      : (_hasText
+                                            ? Icons.send_rounded
+                                            : Icons.mic_rounded),
+                                  key: ValueKey(
+                                    _editingMessageId != null
+                                        ? 'check'
+                                        : (_hasText ? 'send' : 'mic'),
+                                  ),
+                                  color: Colors.white,
+                                  size: 22,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutQuart,
-              child: _showEmojiBar
-                  ? FluxEmojiPicker(
-                      onEmojiSelected: (emoji) {
-                        _msgCtrl.text += emoji;
-                        _onTextChanged(_msgCtrl.text);
-                      },
-                      onBackspace: () {
-                        final text = _msgCtrl.text;
-                        if (text.isNotEmpty) {
-                          final chars = text.characters;
-                          _msgCtrl.text = chars
-                              .take(chars.length - 1)
-                              .toString();
+              AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutQuart,
+                child: _showEmojiBar
+                    ? FluxEmojiPicker(
+                        onEmojiSelected: (emoji) {
+                          _msgCtrl.text += emoji;
                           _onTextChanged(_msgCtrl.text);
-                        }
-                      },
-                    )
-                  : const SizedBox.shrink(),
-            ),
+                        },
+                        onBackspace: () {
+                          final text = _msgCtrl.text;
+                          if (text.isNotEmpty) {
+                            final chars = text.characters;
+                            _msgCtrl.text = chars
+                                .take(chars.length - 1)
+                                .toString();
+                            _onTextChanged(_msgCtrl.text);
+                          }
+                        },
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }

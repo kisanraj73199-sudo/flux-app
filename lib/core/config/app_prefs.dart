@@ -1,7 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 class AppPrefs {
+  static const MethodChannel _feedbackChannel = MethodChannel('flux/feedback');
+
   static final ValueNotifier<String> doubleTapEmoji = ValueNotifier<String>(
     '❤️',
   );
@@ -38,12 +42,24 @@ class AppPrefs {
     }
   }
 
-  static void triggerMessageFeedback() {
+  static Future<void> triggerMessageFeedback() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        if (messageTones.value) {
+          await _feedbackChannel.invokeMethod('playTone');
+        }
+        if (vibrate.value) {
+          await _feedbackChannel.invokeMethod('vibrate', {'duration': 45});
+        }
+        return;
+      } catch (_) {}
+    }
+
     if (messageTones.value) {
-      SystemSound.play(SystemSoundType.alert);
+      SystemSound.play(SystemSoundType.click);
     }
     if (vibrate.value) {
-      HapticFeedback.vibrate();
+      HapticFeedback.heavyImpact();
     }
   }
 }

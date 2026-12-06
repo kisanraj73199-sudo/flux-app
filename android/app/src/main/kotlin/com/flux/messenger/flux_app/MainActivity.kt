@@ -1,8 +1,14 @@
 package com.flux.messenger.flux_app
 
+import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.content.FileProvider
@@ -14,6 +20,8 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private val securityChannel = "flux/call_security"
     private val updaterChannel = "flux/updater"
+    private val feedbackChannel = "flux/feedback"
+    private var toneGenerator: ToneGenerator? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -71,6 +79,48 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, feedbackChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "playTone" -> {
+                        try {
+                            if (toneGenerator == null) {
+                                toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+                            }
+                            toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+                        } catch (_: Exception) {}
+                        result.success(null)
+                    }
+                    "vibrate" -> {
+                        val duration = (call.argument<Int>("duration") ?: 45).toLong()
+                        triggerVibration(duration)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun triggerVibration(durationMs: Long) {
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(
+                    VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(durationMs)
+            }
+        } catch (_: Exception) {}
     }
 
     private fun installApk(filePath: String) {
@@ -89,5 +139,11 @@ class MainActivity : FlutterActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(intent)
+    }
+
+    override fun onDestroy() {
+        toneGenerator?.release()
+        toneGenerator = null
+        super.onDestroy()
     }
 }

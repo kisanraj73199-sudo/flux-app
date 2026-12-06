@@ -12,32 +12,38 @@ class UserSearchScreen extends StatefulWidget {
 }
 
 class _UserSearchScreenState extends State<UserSearchScreen> {
+  static final List _recentSearches = [];
+
   final _searchCtrl = TextEditingController();
   final _supabase = Supabase.instance.client;
   List _results = [];
   bool _loading = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _searchUsers('');
-  }
+  String _query = '';
 
   Future<void> _searchUsers(String query) async {
+    final trimmed = query.trim();
+    setState(() => _query = trimmed);
+
+    if (trimmed.isEmpty) {
+      setState(() {
+        _results = [];
+        _loading = false;
+      });
+      return;
+    }
+
     final myId = _supabase.auth.currentUser?.id;
     if (myId == null) return;
     setState(() => _loading = true);
     try {
-      var req = _supabase
+      final data = await _supabase
           .from('profiles')
           .select('id, username, bio, avatar_url')
-          .neq('id', myId);
+          .neq('id', myId)
+          .ilike('username', '%$trimmed%')
+          .order('username')
+          .limit(30);
 
-      if (query.trim().isNotEmpty) {
-        req = req.ilike('username', '%${query.trim()}%');
-      }
-
-      final data = await req.order('username').limit(30);
       if (mounted) {
         setState(() {
           _results = List.from(data);
@@ -48,7 +54,18 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
     }
   }
 
+  void _addToRecent(Map<String, dynamic> user) {
+    final id = user['id'].toString();
+    _recentSearches.removeWhere((e) => e['id'].toString() == id);
+    _recentSearches.insert(0, Map<String, dynamic>.from(user));
+    if (_recentSearches.length > 15) {
+      _recentSearches.removeLast();
+    }
+  }
+
   Future<void> _openOrCreateChat(Map<String, dynamic> user) async {
+    _addToRecent(user);
+
     final myId = _supabase.auth.currentUser!.id;
     final otherId = user['id'].toString();
     final otherUsername = (user['username'] ?? 'User').toString();
@@ -117,7 +134,7 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
           ),
         ),
         actions: [
-          if (_searchCtrl.text.isNotEmpty)
+          if (_query.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.close_rounded),
               onPressed: () {
@@ -127,7 +144,9 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
             ),
         ],
       ),
-      body: _loading && _results.isEmpty
+      body: _query.isEmpty
+          ? _buildRecentHistory(isDark)
+          : _loading && _results.isEmpty
           ? const Center(child: CircularProgressIndicator())
           : _results.isEmpty
           ? Center(
@@ -149,7 +168,7 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
                 ),
               ),
               itemBuilder: (context, i) {
-                final user = _results[i];
+                final user = Map<String, dynamic>.from(_results[i] as Map);
                 final username = (user['username'] ?? 'User').toString();
                 final bio = (user['bio'] ?? '').toString();
                 final avatarUrl = user['avatar_url']?.toString();
@@ -171,6 +190,89 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
                 );
               },
             ),
+    );
+  }
+
+  Widget _buildRecentHistory(bool isDark) {
+    if (_recentSearches.isEmpty) {
+      return Center(
+        child: Text(
+          'Search for people by username',
+          style: TextStyle(
+            color: isDark ? Colors.white38 : Colors.black38,
+            fontSize: 14,
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Recent',
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white70 : Colors.black87,
+                ),
+              ),
+              TextButton(
+                onPressed: () => setState(() => _recentSearches.clear()),
+                child: const Text('Clear all'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.only(bottom: 12),
+            itemCount: _recentSearches.length,
+            separatorBuilder: (_, _) => Divider(
+              height: 1,
+              indent: 74,
+              color: (isDark ? Colors.white : Colors.black).withValues(
+                alpha: 0.07,
+              ),
+            ),
+            itemBuilder: (context, i) {
+              final user = _recentSearches[i];
+              final username = (user['username'] ?? 'User').toString();
+              final bio = (user['bio'] ?? '').toString();
+              final avatarUrl = user['avatar_url']?.toString();
+
+              return ListTile(
+                leading: FluxAvatar(
+                  avatarUrl: avatarUrl,
+                  name: username,
+                  radius: 22,
+                ),
+                title: Text(
+                  username,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: bio.isNotEmpty
+                    ? Text(bio, maxLines: 1, overflow: TextOverflow.ellipsis)
+                    : null,
+                trailing: IconButton(
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: isDark ? Colors.white54 : Colors.black45,
+                  ),
+                  onPressed: () => setState(() => _recentSearches.removeAt(i)),
+                ),
+                onTap: () => _openOrCreateChat(user),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

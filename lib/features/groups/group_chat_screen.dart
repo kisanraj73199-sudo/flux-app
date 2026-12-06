@@ -12,6 +12,8 @@ import '../../shared/widgets/animated_emoji_message.dart';
 import '../../shared/widgets/chat_date_chip.dart';
 import '../../shared/widgets/flux_avatar.dart';
 import '../../shared/widgets/full_screen_image_viewer.dart';
+import '../../shared/widgets/whatsapp_bubble.dart';
+import '../chats/user_info_screen.dart';
 import 'group_info_screen.dart';
 
 class GroupChatScreen extends StatefulWidget {
@@ -30,10 +32,12 @@ class GroupChatScreen extends StatefulWidget {
 
 class _GroupChatScreenState extends State<GroupChatScreen> {
   final _msgCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
+  final _focusNode = FocusNode();
   final _picker = ImagePicker();
   final _supabase = Supabase.instance.client;
   final Map<String, String> _userCache = {};
-  final Set _hiddenMsgIds = {};
+  final Set<String> _hiddenMsgIds = {};
 
   StreamSubscription? _groupSub;
   StreamSubscription? _membersSub;
@@ -47,6 +51,27 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   bool _uploading = false;
   String? _replyToText;
 
+  static const List<Color> _senderColors = [
+    Color(0xFF4FC3F7), // Sky Blue
+    Color(0xFFFF8A65), // Coral
+    Color(0xFF81C784), // Mint Green
+    Color(0xFFBA68C8), // Lavender
+    Color(0xFFFFD54F), // Amber
+    Color(0xFFF06292), // Pink
+    Color(0xFF4DB6AC), // Teal
+    Color(0xFFA1887F), // Warm Taupe
+    Color(0xFF7986CB), // Indigo
+    Color(0xFFAED581), // Lime
+  ];
+
+  Color _colorForUser(String uid) {
+    int hash = 0;
+    for (int i = 0; i < uid.length; i++) {
+      hash = (hash * 31 + uid.codeUnitAt(i)) & 0x7fffffff;
+    }
+    return _senderColors[hash % _senderColors.length];
+  }
+
   @override
   void initState() {
     super.initState();
@@ -58,7 +83,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
         .listen((rows) {
           if (rows.isEmpty || !mounted) return;
           setState(() => _group = rows.first);
-        });
+        }, onError: (_) {});
 
     _membersSub = _supabase
         .from('group_members')
@@ -67,21 +92,74 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
         .listen((rows) {
           if (!mounted) return;
           setState(() => _members = List.from(rows));
-        });
+        }, onError: (_) {});
 
     _msgsSub = _supabase
         .from('group_messages')
         .stream(primaryKey: ['id'])
         .eq('group_id', widget.groupId)
         .order('created_at', ascending: false)
-        .listen((rows) {
-          if (!mounted) return;
-          setState(() {
-            _messages = List.from(rows);
-            _loadingMessages = false;
-          });
-          _markGroupMsgsRead(rows);
-        });
+        .listen(
+          (rows) {
+            if (!mounted) return;
+            setState(() {
+              _messages = List.from(rows);
+              _loadingMessages = false;
+            });
+            _markGroupMsgsRead(rows);
+          },
+          onError: (_) {
+            if (mounted && _loadingMessages) {
+              setState(() => _loadingMessages = false);
+            }
+          },
+        );
+  }
+
+  void _scrollToBottom() {
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _startReply(String content) {
+    setState(() => _replyToText = content);
+    _focusNode.requestFocus();
+  }
+
+  Future<void> _openUserInfo(String uid, String username) async {
+    final myId = _supabase.auth.currentUser?.id;
+    if (myId == null || uid == myId) return;
+
+    String chatId = '';
+    try {
+      final existing = await _supabase
+          .from('chats')
+          .select('id')
+          .or(
+            'and(user1_id.eq.$myId,user2_id.eq.$uid),and(user1_id.eq.$uid,user2_id.eq.$myId)',
+          )
+          .maybeSingle();
+      if (existing != null) {
+        chatId = existing['id'].toString();
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => UserInfoScreen(
+          chatId: chatId,
+          otherUserId: uid,
+          otherUsername: username,
+        ),
+      ),
+    );
   }
 
   Future<String> _getUsername(String uid) async {
@@ -121,9 +199,11 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     if (text.isEmpty) return;
     final myId = _supabase.auth.currentUser!.id;
     _msgCtrl.clear();
+    _focusNode.unfocus();
     AppPrefs.triggerMessageFeedback();
     final reply = _replyToText;
     setState(() => _replyToText = null);
+    _scrollToBottom();
 
     await _supabase.from('group_messages').insert({
       'group_id': widget.groupId,
@@ -139,6 +219,8 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
           'last_message_at': DateTime.now().toUtc().toIso8601String(),
         })
         .eq('id', widget.groupId);
+
+    _scrollToBottom();
   }
 
   Future<void> _sendPhoto() async {
@@ -176,6 +258,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
             'last_message_at': DateTime.now().toUtc().toIso8601String(),
           })
           .eq('id', widget.groupId);
+      _scrollToBottom();
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
@@ -263,7 +346,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
               title: const Text('Reply'),
               onTap: () {
                 Navigator.pop(ctx);
-                setState(() => _replyToText = content);
+                _startReply(content);
               },
             ),
             ListTile(
@@ -327,6 +410,8 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     _membersSub?.cancel();
     _msgsSub?.cancel();
     _msgCtrl.dispose();
+    _scrollCtrl.dispose();
+    _focusNode.dispose();
     super.dispose();
   }
 
@@ -416,10 +501,11 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                     ),
                   )
                 : ListView.builder(
+                    controller: _scrollCtrl,
                     reverse: true,
                     physics: const BouncingScrollPhysics(),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
+                      horizontal: 10,
                       vertical: 12,
                     ),
                     itemCount: visibleMsgs.length,
@@ -432,6 +518,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                           DateTime.now();
 
                       bool showDateChip = i == visibleMsgs.length - 1;
+                      bool showTail = true;
                       if (!showDateChip) {
                         final olderMsg = visibleMsgs[i + 1] as Map;
                         final olderDt =
@@ -443,11 +530,17 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                           currentDt,
                           olderDt,
                         );
+                        if (!showDateChip &&
+                            olderMsg['sender_id'] == msg['sender_id']) {
+                          showTail = false;
+                        }
                       }
 
-                      final isMe = msg['sender_id'] == myId;
+                      final senderId = msg['sender_id'].toString();
+                      final isMe = senderId == myId;
                       final isDeleted = msg['is_deleted'] == true;
                       final content = (msg['content'] ?? '').toString();
+                      final replyText = msg['reply_to_text']?.toString();
                       final img = msg['image_url']?.toString();
                       final hasImg =
                           img != null && img.isNotEmpty && !isDeleted;
@@ -457,175 +550,284 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                       final isBigEmoji =
                           !isDeleted &&
                           !hasImg &&
+                          replyText == null &&
                           AnimatedEmojiMessage.isEmojiOnly(content);
 
                       return Column(
                         children: [
                           if (showDateChip) ChatDateChip(date: currentDt),
-                          Align(
-                            alignment: isMe
-                                ? Alignment.centerRight
-                                : Alignment.centerLeft,
-                            child: GestureDetector(
-                              onLongPress: () => _showMsgMenu(msg, isMe),
-                              onSecondaryTap: () => _showMsgMenu(msg, isMe),
-                              onDoubleTap: () async {
-                                if (isDeleted) return;
-                                final quick = AppPrefs.doubleTapEmoji.value;
-                                await _supabase
-                                    .from('group_messages')
-                                    .update({
-                                      'reaction': reaction == quick
-                                          ? null
-                                          : quick,
-                                    })
-                                    .eq('id', msg['id']);
-                              },
-                              child: Stack(
-                                clipBehavior: Clip.none,
-                                children: [
-                                  if (isBigEmoji)
-                                    Padding(
-                                      padding: EdgeInsets.only(
-                                        top: 4,
-                                        bottom: reaction != null ? 18 : 6,
-                                      ),
-                                      child: AnimatedEmojiMessage(
-                                        text: content,
-                                        timeText: timeText,
+                          SwipeToReply(
+                            key: ValueKey('gswipe_${msg['id']}'),
+                            enabled: !isDeleted,
+                            onReply: () => _startReply(content),
+                            child: Align(
+                              alignment: isMe
+                                  ? Alignment.centerRight
+                                  : Alignment.centerLeft,
+                              child: GestureDetector(
+                                onLongPress: () => _showMsgMenu(msg, isMe),
+                                onSecondaryTap: () => _showMsgMenu(msg, isMe),
+                                onDoubleTap: () async {
+                                  if (isDeleted) return;
+                                  final quick = AppPrefs.doubleTapEmoji.value;
+                                  await _supabase
+                                      .from('group_messages')
+                                      .update({
+                                        'reaction': reaction == quick
+                                            ? null
+                                            : quick,
+                                      })
+                                      .eq('id', msg['id']);
+                                },
+                                child: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    if (isBigEmoji)
+                                      Padding(
+                                        padding: EdgeInsets.only(
+                                          top: 4,
+                                          bottom: reaction != null ? 18 : 6,
+                                          left: 6,
+                                          right: 6,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment: isMe
+                                              ? CrossAxisAlignment.end
+                                              : CrossAxisAlignment.start,
+                                          children: [
+                                            if (!isMe)
+                                              FutureBuilder<String>(
+                                                future: _getUsername(senderId),
+                                                builder: (_, s) {
+                                                  final uname = s.data ?? '...';
+                                                  return GestureDetector(
+                                                    onTap: () => _openUserInfo(
+                                                      senderId,
+                                                      uname,
+                                                    ),
+                                                    child: Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            bottom: 2,
+                                                            left: 4,
+                                                          ),
+                                                      child: Text(
+                                                        uname,
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color: _colorForUser(
+                                                            senderId,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  );
+                                                },
+                                              ),
+                                            AnimatedEmojiMessage(
+                                              text: content,
+                                              timeText: timeText,
+                                              isMe: isMe,
+                                            ),
+                                          ],
+                                        ),
+                                      )
+                                    else
+                                      WhatsAppBubble(
                                         isMe: isMe,
-                                      ),
-                                    )
-                                  else
-                                    Container(
-                                      margin: EdgeInsets.only(
-                                        top: 4,
-                                        bottom: reaction != null ? 16 : 4,
-                                      ),
-                                      padding: const EdgeInsets.fromLTRB(
-                                        12,
-                                        8,
-                                        12,
-                                        7,
-                                      ),
-                                      constraints: BoxConstraints(
-                                        maxWidth:
-                                            MediaQuery.of(context).size.width *
-                                            0.76,
-                                      ),
-                                      decoration: BoxDecoration(
+                                        showTail: showTail,
                                         color: isMe
                                             ? FluxTheme.accent
                                             : (isDark
-                                                  ? Colors.white.withValues(
-                                                      alpha: 0.10,
-                                                    )
-                                                  : Colors.black.withValues(
-                                                      alpha: 0.07,
-                                                    )),
-                                        borderRadius: BorderRadius.circular(16),
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          if (!isMe)
-                                            FutureBuilder<String>(
-                                              future: _getUsername(
-                                                msg['sender_id'].toString(),
+                                                  ? const Color(0xFF22242E)
+                                                  : const Color(0xFFE9EBF0)),
+                                        margin: EdgeInsets.only(
+                                          top: showTail ? 6 : 2,
+                                          bottom: reaction != null ? 16 : 2,
+                                          left: isMe ? 0 : (showTail ? 0 : 7),
+                                          right: isMe ? (showTail ? 0 : 7) : 0,
+                                        ),
+                                        padding: hasImg
+                                            ? const EdgeInsets.all(6)
+                                            : const EdgeInsets.fromLTRB(
+                                                12,
+                                                8,
+                                                11,
+                                                6,
                                               ),
-                                              builder: (_, s) => Padding(
-                                                padding: const EdgeInsets.only(
-                                                  bottom: 3,
+                                        constraints: BoxConstraints(
+                                          maxWidth:
+                                              MediaQuery.of(context)
+                                                  .size
+                                                  .width *
+                                              0.78,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (!isMe)
+                                              FutureBuilder<String>(
+                                                future: _getUsername(senderId),
+                                                builder: (_, s) {
+                                                  final uname = s.data ?? '...';
+                                                  return GestureDetector(
+                                                    onTap: () => _openUserInfo(
+                                                      senderId,
+                                                      uname,
+                                                    ),
+                                                    child: Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            bottom: 3,
+                                                          ),
+                                                      child: Text(
+                                                        uname,
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color: _colorForUser(
+                                                            senderId,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  );
+                                                },
+                                              ),
+                                            if (replyText != null && !isDeleted)
+                                              Container(
+                                                margin: const EdgeInsets.only(
+                                                  bottom: 6,
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 4,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.black
+                                                      .withValues(alpha: 0.20),
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  border: const Border(
+                                                    left: BorderSide(
+                                                      color: Colors.cyanAccent,
+                                                      width: 3,
+                                                    ),
+                                                  ),
                                                 ),
                                                 child: Text(
-                                                  s.data ?? '...',
+                                                  replyText,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
                                                   style: const TextStyle(
-                                                    fontSize: 11.5,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: FluxTheme.accentGlow,
+                                                    fontSize: 12,
+                                                    color: Colors.white70,
                                                   ),
                                                 ),
                                               ),
-                                            ),
-                                          if (hasImg)
-                                            GestureDetector(
-                                              onTap: () => Navigator.push(
-                                                context,
-                                                MaterialPageRoute(
-                                                  builder: (_) =>
-                                                      FullScreenImageViewer(
-                                                        imageUrl: img,
-                                                        title: name,
-                                                      ),
+                                            if (hasImg)
+                                              GestureDetector(
+                                                onTap: () => Navigator.push(
+                                                  context,
+                                                  MaterialPageRoute(
+                                                    builder: (_) =>
+                                                        FullScreenImageViewer(
+                                                          imageUrl: img,
+                                                          title: name,
+                                                        ),
+                                                  ),
+                                                ),
+                                                child: ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(11),
+                                                  child: Image.network(
+                                                    img,
+                                                    width: 220,
+                                                    height: 220,
+                                                    fit: BoxFit.cover,
+                                                    gaplessPlayback: true,
+                                                  ),
                                                 ),
                                               ),
-                                              child: ClipRRect(
-                                                borderRadius:
-                                                    BorderRadius.circular(12),
-                                                child: Image.network(
-                                                  img,
-                                                  width: 220,
-                                                  height: 220,
-                                                  fit: BoxFit.cover,
-                                                  gaplessPlayback: true,
+                                            if (!hasImg ||
+                                                content != '📷 Photo')
+                                              Padding(
+                                                padding: hasImg
+                                                    ? const EdgeInsets.fromLTRB(
+                                                        4,
+                                                        6,
+                                                        4,
+                                                        0,
+                                                      )
+                                                    : EdgeInsets.zero,
+                                                child: Text(
+                                                  content,
+                                                  style: TextStyle(
+                                                    fontStyle: isDeleted
+                                                        ? FontStyle.italic
+                                                        : FontStyle.normal,
+                                                    color: isMe
+                                                        ? Colors.white
+                                                        : (isDark
+                                                              ? Colors.white
+                                                              : Colors.black87),
+                                                    fontSize:
+                                                        AppPrefs.chatFontSize,
+                                                  ),
+                                                ),
+                                              ),
+                                            const SizedBox(height: 3),
+                                            Align(
+                                              alignment: Alignment.centerRight,
+                                              widthFactor: 1.0,
+                                              child: Text(
+                                                timeText,
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  color: isMe
+                                                      ? Colors.white70
+                                                      : Colors.grey,
                                                 ),
                                               ),
                                             ),
-                                          if (!hasImg || content != '📷 Photo')
-                                            Text(
-                                              content,
-                                              style: TextStyle(
-                                                fontStyle: isDeleted
-                                                    ? FontStyle.italic
-                                                    : FontStyle.normal,
-                                                color: isMe
-                                                    ? Colors.white
-                                                    : (isDark
-                                                          ? Colors.white
-                                                          : Colors.black87),
-                                                fontSize: AppPrefs.chatFontSize,
-                                              ),
-                                            ),
-                                          const SizedBox(height: 3),
-                                          Text(
-                                            timeText,
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              color: isMe
-                                                  ? Colors.white70
-                                                  : Colors.grey,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  if (reaction != null && !isDeleted)
-                                    Positioned(
-                                      bottom: 2,
-                                      right: isMe ? 8 : null,
-                                      left: isMe ? null : 8,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: isDark
-                                              ? const Color(0xFF23232D)
-                                              : Colors.white,
-                                          borderRadius: BorderRadius.circular(
-                                            12,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          reaction,
-                                          style: const TextStyle(fontSize: 13),
+                                          ],
                                         ),
                                       ),
-                                    ),
-                                ],
+                                    if (reaction != null && !isDeleted)
+                                      Positioned(
+                                        bottom: 2,
+                                        right: isMe ? 12 : null,
+                                        left: isMe ? null : 12,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: isDark
+                                                ? const Color(0xFF23232D)
+                                                : Colors.white,
+                                            borderRadius: BorderRadius.circular(
+                                              12,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            reaction,
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -652,7 +854,47 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                 ),
               ),
             )
-          else
+          else ...[
+            AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              child: _replyToText != null
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      color: (isDark ? Colors.white : Colors.black).withValues(
+                        alpha: isDark ? 0.08 : 0.05,
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.reply_rounded,
+                            size: 18,
+                            color: FluxTheme.accentGlow,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              _replyToText!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                          ),
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                            onPressed: () =>
+                                setState(() => _replyToText = null),
+                          ),
+                        ],
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
             ClipRRect(
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
@@ -680,6 +922,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                         Expanded(
                           child: TextField(
                             controller: _msgCtrl,
+                            focusNode: _focusNode,
                             textInputAction: AppPrefs.enterIsSend.value
                                 ? TextInputAction.send
                                 : TextInputAction.newline,
@@ -721,6 +964,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                 ),
               ),
             ),
+          ],
         ],
       ),
     );
